@@ -16,7 +16,7 @@
     settings: null,
     active: null,
     restartRequired: [],
-    maxTokensLimit: 16384,
+    maxTokensLimit: null,
     models: [],
     modelRoots: [],
     vectors: [],
@@ -406,11 +406,20 @@
   // Status and requests
   // ---------------------------------------------------------------------
 
+  function applyGenMaxTokensLimit() {
+    const input = $("gen-max-tokens");
+    if (Number.isInteger(state.maxTokensLimit)) {
+      input.max = String(state.maxTokensLimit);
+    } else {
+      input.removeAttribute("max");
+    }
+  }
+
   function applyStatusData(status) {
     state.status = status;
-    if (Number.isInteger(status.max_tokens_limit)) {
-      state.maxTokensLimit = status.max_tokens_limit;
-    }
+    state.maxTokensLimit = Number.isInteger(status.max_tokens_limit)
+      ? status.max_tokens_limit
+      : null;
     if (Array.isArray(status.restart_required)) {
       state.restartRequired = status.restart_required;
     }
@@ -418,7 +427,7 @@
     $("conn-pill").textContent = "Online";
     $("top-model").textContent =
       (status.model && status.model.model_id) || "—";
-    $("gen-max-tokens").max = String(state.maxTokensLimit);
+    applyGenMaxTokensLimit();
 
     renderStatusCard();
     renderRestartIndicators();
@@ -446,6 +455,9 @@
       const bits = [];
       if (model.num_layers) bits.push(`${model.num_layers} layers`);
       if (model.hidden_size) bits.push(`hidden ${model.hidden_size}`);
+      if (model.context_length) {
+        bits.push(`context ${Number(model.context_length).toLocaleString()}`);
+      }
       if (model.model_type) bits.push(model.model_type);
       if (model.branch_counts) {
         bits.push(
@@ -983,9 +995,9 @@
     $("gen-repetition-penalty").value = gen.repetition_penalty ?? 1.0;
     $("gen-presence-penalty").value = gen.presence_penalty ?? 0.0;
     $("gen-frequency-penalty").value = gen.frequency_penalty ?? 0.0;
-    $("gen-max-tokens").value = gen.max_tokens ?? 512;
+    $("gen-max-tokens").value = gen.max_tokens ?? 16384;
     $("gen-enable-thinking").checked = Boolean(gen.enable_thinking);
-    $("gen-max-tokens").max = String(state.maxTokensLimit);
+    applyGenMaxTokensLimit();
     for (const id of [
       "gen-temperature",
       "gen-top-p",
@@ -1129,8 +1141,10 @@
       });
       state.settings = data.settings;
       state.active = data.active;
-      state.maxTokensLimit = data.max_tokens_limit ?? state.maxTokensLimit;
-      $("gen-max-tokens").max = String(state.maxTokensLimit);
+      state.maxTokensLimit = Number.isInteger(data.max_tokens_limit)
+        ? data.max_tokens_limit
+        : null;
+      applyGenMaxTokensLimit();
       state.restartRequired = data.restart_required || [];
       if (state.status) {
         state.status.generation_defaults = data.settings.generation;
@@ -2146,8 +2160,9 @@
       state.settings = settingsData.settings;
       state.active = settingsData.active;
       state.restartRequired = settingsData.restart_required || [];
-      state.maxTokensLimit =
-        settingsData.max_tokens_limit ?? state.maxTokensLimit;
+      state.maxTokensLimit = Number.isInteger(settingsData.max_tokens_limit)
+        ? settingsData.max_tokens_limit
+        : null;
       state.models = modelsData.models || [];
       state.modelRoots = modelsData.roots || [];
       state.vectors = vectorsData.vectors || [];

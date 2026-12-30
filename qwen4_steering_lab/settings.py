@@ -16,8 +16,7 @@ from .vectors import validate_vector_name
 
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
-DEFAULT_MAX_TOKENS = 512
-DEFAULT_MAX_TOKENS_LIMIT = 16384
+DEFAULT_MAX_TOKENS = 16384
 DEFAULT_SCOPE = "all"
 DEFAULT_DECODE_TOKENS = 32
 SUPPORTED_MODEL_TYPES = ("qwen4_exp", "qwen4_moe")
@@ -54,8 +53,10 @@ def default_model_dirs() -> list[str]:
     return [str(Path.home() / ".lmstudio" / "models")]
 
 
-def default_generation(max_tokens_limit: int = DEFAULT_MAX_TOKENS_LIMIT) -> dict[str, Any]:
-    limit = max(1, int(max_tokens_limit))
+def default_generation(max_tokens_limit: int | None = None) -> dict[str, Any]:
+    limit = (
+        max(1, int(max_tokens_limit)) if max_tokens_limit is not None else None
+    )
     return {
         "temperature": 1.0,
         "top_p": 0.95,
@@ -65,7 +66,9 @@ def default_generation(max_tokens_limit: int = DEFAULT_MAX_TOKENS_LIMIT) -> dict
         "presence_penalty": 0.0,
         "frequency_penalty": 0.0,
         "enable_thinking": False,
-        "max_tokens": min(DEFAULT_MAX_TOKENS, limit),
+        "max_tokens": (
+            min(DEFAULT_MAX_TOKENS, limit) if limit is not None else DEFAULT_MAX_TOKENS
+        ),
     }
 
 
@@ -77,7 +80,7 @@ def default_steering() -> dict[str, Any]:
     }
 
 
-def default_settings(max_tokens_limit: int = DEFAULT_MAX_TOKENS_LIMIT) -> dict[str, Any]:
+def default_settings(max_tokens_limit: int | None = None) -> dict[str, Any]:
     return {
         "version": 1,
         "server": {"host": DEFAULT_HOST, "port": DEFAULT_PORT},
@@ -285,7 +288,7 @@ def _validate_model_dirs(value: Any) -> list[str]:
 
 
 def _validate_generation(
-    value: Any, max_tokens_limit: int
+    value: Any, max_tokens_limit: int | None
 ) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise APIError("generation must be an object", param="generation")
@@ -333,9 +336,16 @@ def _validate_generation(
             "enable_thinking must be a boolean", param="generation.enable_thinking"
         )
     max_tokens = _integer(value["max_tokens"], "generation.max_tokens")
-    if not (1 <= max_tokens <= max_tokens_limit):
+    if max_tokens_limit is not None:
+        if not (1 <= max_tokens <= max_tokens_limit):
+            raise APIError(
+                f"max_tokens must satisfy 1 <= max_tokens <= {max_tokens_limit}",
+                param="generation.max_tokens",
+            )
+    elif max_tokens < 1:
         raise APIError(
-            f"max_tokens must satisfy 1 <= max_tokens <= {max_tokens_limit}",
+            "max_tokens must be >= 1 (no max_tokens limit is configured; "
+            "generation is bounded by the model's context window)",
             param="generation.max_tokens",
         )
     return {
@@ -482,10 +492,12 @@ class SettingsManager:
         self,
         path: str | Path | None = None,
         *,
-        max_tokens_limit: int = DEFAULT_MAX_TOKENS_LIMIT,
+        max_tokens_limit: int | None = None,
     ):
         self.path = Path(path).expanduser() if path else default_settings_path()
-        self.max_tokens_limit = int(max_tokens_limit)
+        self.max_tokens_limit = (
+            None if max_tokens_limit is None else int(max_tokens_limit)
+        )
         self._lock = threading.RLock()
         self._defaults = default_settings(self.max_tokens_limit)
         self._settings = self._load()

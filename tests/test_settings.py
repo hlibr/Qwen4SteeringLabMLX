@@ -78,7 +78,7 @@ class SettingsManagerTests(unittest.TestCase):
             },
         )
         self.assertEqual(current["generation"]["temperature"], 1.0)
-        self.assertEqual(current["generation"]["max_tokens"], 512)
+        self.assertEqual(current["generation"]["max_tokens"], 16384)
         self.assertFalse(self.settings_path.exists())
 
         manager.update(
@@ -208,7 +208,7 @@ class SettingsManagerTests(unittest.TestCase):
             {"generation": {"presence_penalty": float("inf")}},
             {"generation": {"enable_thinking": "yes"}},
             {"generation": {"max_tokens": 0}},
-            {"generation": {"max_tokens": 16385}},
+            {"generation": {"max_tokens": -5}},
             {"generation": {"max_tokens": 1.5}},
             {"steering": {"terms": "nope"}},
             {"steering": {"terms": [{"vector": "bad name", "scale": 1}]}},
@@ -269,6 +269,24 @@ class SettingsManagerTests(unittest.TestCase):
         smaller = SettingsManager(self.settings_path, max_tokens_limit=128)
         with self.assertRaises(APIError):
             smaller.validate_current()
+
+    def test_no_max_tokens_limit_by_default_accepts_large_values(self):
+        manager = self._manager()
+        self.assertIsNone(manager.max_tokens_limit)
+        self.assertEqual(
+            manager.current()["generation"]["max_tokens"],
+            16384,
+        )
+        self._configure(manager)
+        manager.update({"generation": {"max_tokens": 10_000_000}})
+        self.assertEqual(manager.current()["generation"]["max_tokens"], 10_000_000)
+
+    def test_configured_limit_lowers_the_default(self):
+        manager = self._manager(max_tokens_limit=256)
+        self.assertEqual(
+            manager.current()["generation"]["max_tokens"],
+            256,
+        )
 
     def test_corrupt_or_non_object_file_fails_clearly(self):
         self.settings_path.parent.mkdir(parents=True)

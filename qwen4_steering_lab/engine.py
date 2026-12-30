@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, OrderedDict
 import concurrent.futures
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
 import threading
@@ -33,6 +33,8 @@ from .vectors import (
 
 logger = logging.getLogger("qwen4_steering_lab")
 
+DEFAULT_ENGINE_MAX_TOKENS = 16384
+
 
 @dataclass(frozen=True)
 class GenerationSpec:
@@ -40,6 +42,31 @@ class GenerationSpec:
     max_tokens: int
     sampling: SamplingParams
     stops: tuple[str, ...]
+
+
+def clamp_max_tokens(
+    requested: int,
+    prompt_tokens: int,
+    *,
+    max_tokens_limit: int | None = None,
+    context_length: int | None = None,
+) -> int:
+    """Bound a generation length by the optional limit and remaining context.
+
+    ``max_tokens_limit`` is the optional configured ceiling (``None`` = no
+    artificial cap). ``context_length`` is the model's position window; the
+    completion must fit in what is left after the prompt. A prompt that already
+    fills the window still gets one token so the request can complete.
+    """
+    value = int(requested)
+    if value < 1:
+        value = 1
+    if max_tokens_limit is not None:
+        value = min(value, int(max_tokens_limit))
+    if context_length is not None:
+        room = int(context_length) - int(prompt_tokens)
+        value = min(value, max(1, room))
+    return value
 
 
 class RequestState:
@@ -216,8 +243,8 @@ class Engine:
         vectors_dir: str | Path,
         *,
         model_id: str | None = None,
-        default_max_tokens: int = 512,
-        max_tokens_limit: int = 16384,
+        default_max_tokens: int = DEFAULT_ENGINE_MAX_TOKENS,
+        max_tokens_limit: int | None = None,
         verbose: bool = True,
     ):
         self.model_path = Path(model_path).expanduser().resolve()
@@ -225,12 +252,15 @@ class Engine:
         self.model_id = model_id or self.model_path.name
         if int(default_max_tokens) < 1:
             raise ValueError("default_max_tokens must be >= 1")
-        if int(max_tokens_limit) < 1:
-            raise ValueError("max_tokens_limit must be >= 1")
-        if int(default_max_tokens) > int(max_tokens_limit):
-            raise ValueError("default_max_tokens must be <= max_tokens_limit")
+        if max_tokens_limit is not None:
+            if int(max_tokens_limit) < 1:
+                raise ValueError("max_tokens_limit must be >= 1")
+            if int(default_max_tokens) > int(max_tokens_limit):
+                raise ValueError("default_max_tokens must be <= max_tokens_limit")
         self.default_max_tokens = int(default_max_tokens)
-        self.max_tokens_limit = int(max_tokens_limit)
+        self.max_tokens_limit = (
+            None if max_tokens_limit is None else int(max_tokens_limit)
+        )
         self.verbose = verbose
         self.store = VectorStore(self.vectors_dir)
         self.registry = RequestRegistry()
@@ -324,6 +354,13 @@ class Engine:
         return self._require_backend().num_layers
 
     @property
+    def context_length(self) -> int | None:
+        backend = self.backend
+        if backend is None:
+            return None
+        return getattr(backend, "context_length", None)
+
+    @property
     def hidden_size(self) -> int:
         return self._require_backend().hidden_size
 
@@ -344,6 +381,7 @@ class Engine:
             "loaded_at": self.loaded_at,
             "default_max_tokens": self.default_max_tokens,
             "max_tokens_limit": self.max_tokens_limit,
+            "context_length": self.context_length,
             "eos_token_ids": list(backend.eos_token_ids),
             "generation_defaults": dict(backend.generation_defaults),
             **backend.fingerprint_dict,
@@ -380,6 +418,14 @@ class Engine:
                 type_="server_error",
                 code="server_shutting_down",
             )
+        max_tokens = clamp_max_tokens(
+            spec.max_tokens,
+            len(spec.prompt_ids),
+            max_tokens_limit=self.max_tokens_limit,
+            context_length=self.context_length,
+        )
+        if max_tokens != spec.max_tokens:
+            spec = replace(spec, max_tokens=max_tokens)
         return self._executor.submit(self._generation_job, state, spec, emit)
 
     def submit_extract(

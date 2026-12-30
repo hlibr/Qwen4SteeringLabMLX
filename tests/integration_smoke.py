@@ -274,7 +274,8 @@ def main() -> int:
         assert api_status["saved_server"]["port"] == port
         assert api_status["model"]["model_id"] == model_id
         assert api_status["model"]["path"] == str(MODEL.resolve())
-        assert api_status["max_tokens_limit"] == 16384
+        assert api_status["max_tokens_limit"] is None
+        assert api_status["model"]["context_length"] == 1048576
         status, _, discovered = client.request("GET", "/api/models")
         assert status == 200
         assert any(
@@ -285,7 +286,7 @@ def main() -> int:
         assert status == 200
         assert settings_resp["settings"]["server"]["port"] == port
         assert settings_resp["settings"]["steering"]["terms"] == []
-        assert settings_resp["max_tokens_limit"] == 16384
+        assert settings_resp["max_tokens_limit"] is None
         assert settings_path.is_file(), "settings should be persisted on disk"
         ok("WebUI assets, /api/info, /api/status, /api/models, /api/settings")
 
@@ -395,6 +396,25 @@ def main() -> int:
         assert headers.get("x-request-id") == baseline["id"]
         base_text = baseline["choices"][0]["text"]
         ok(f"non-stream completion baseline: {base_text!r}")
+
+        # With no configured max_tokens limit, an oversized request is accepted
+        # (it would have been a 400 under the old 16384 cap) and stops at the
+        # stop string long before the context-window clamp is reached.
+        status, _, huge = client.request(
+            "POST",
+            "/v1/completions",
+            {
+                **base_payload,
+                "max_tokens": 100_000_000,
+                "stop": ["."],
+            },
+        )
+        assert status == 200, (status, huge)
+        assert 0 < huge["usage"]["completion_tokens"] <= 32, huge
+        ok(
+            "max_tokens above the removed 16384 cap accepted; bounded by "
+            "stop/EOS and the model context window"
+        )
 
         status, _, zero = client.request(
             "POST",

@@ -111,8 +111,9 @@ python3 -m qwen4_steering_lab serve
 ```
 
 Useful options: `--host`, `--port`, `--model`, `--model-id`, `--vectors-dir`,
-`--max-tokens` (default `512` when a request omits it), `--max-tokens-limit`
-(default `16384`, hard upper bound), `--settings-file` (default
+`--max-tokens` (default `16384` when a request omits it), `--max-tokens-limit`
+(optional hard upper bound; **by default there is none** — generation is
+bounded only by the model's context window), `--settings-file` (default
 `~/.qwen4steeringlab/settings.json`), `--log-level`. **Options passed on the
 command line update the saved settings**, so launching once with `--port 8123`
 sets that as the persisted default. Use `--settings-file` to run an isolated
@@ -147,9 +148,9 @@ live steering feedback.
   `frequency_penalty` (`freq_p`), `enable_thinking`, and `max_tokens`. **Save
   defaults** persists them and they apply immediately to new requests that omit
   those fields; they also persist across restarts. Fresh settings start at
-  `temperature=1.0`, `top_p=0.95`, `top_k=20`, zero `min_p`/penalties,
-  `enable_thinking=false`, and `max_tokens=min(512, max_tokens_limit)`
-  (matching the target checkpoint's `generation_config.json`).
+  `temperature=1.0`, `top_p=0.95`, `top_k=20`, zero `min_p`/penalties, and
+  `enable_thinking=false` (matching the target checkpoint's
+  `generation_config.json`), with `max_tokens=16384`.
 - **Steering workspace**: inject vectors from the library or via **Add vector
   term**, edit each term's intensity (`scale`, up to ±100) and optional layer
   mask, de-inject individual terms or **De-inject all**, and choose scope
@@ -190,7 +191,7 @@ rename) and contains:
   "generation": {
     "temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
     "repetition_penalty": 1.0, "presence_penalty": 0.0,
-    "frequency_penalty": 0.0, "enable_thinking": false, "max_tokens": 512
+    "frequency_penalty": 0.0, "enable_thinking": false, "max_tokens": 16384
   },
   "steering": {
     "terms": [], "scope": "all", "decode_tokens": 32
@@ -500,7 +501,12 @@ are queued/serialized on the single model thread; see limitations).
 - Completions: `prompt` (string or list of token ids; raw template-less prompt)
   and the same generation fields below. List-of-prompts is not supported.
 - `max_tokens` or `max_completion_tokens` (default from persisted inference
-  defaults, initially 512; hard cap `--max-tokens-limit` = 16384).
+  defaults, initially 16384). **There is no configured ceiling by default**:
+  the effective length is automatically clamped to what fits in the model's
+  context window after the prompt (1,048,576 positions on the reference
+  checkpoint, shown as *context* in the WebUI status card). Pass
+  `--max-tokens-limit N` at launch to enforce your own hard cap instead
+  (oversized requests then get a `400`).
 - `temperature` (default from persisted defaults, initially `1.0`;
   `0` = greedy/deterministic), `top_p` (initial `0.95`), `top_k` (extension;
   initial `20`, `0` disables), `min_p` (extension; initial `0`),
@@ -518,10 +524,9 @@ When a request omits a generation field, the server uses the persisted
 inference default (`settings.json` → `generation`), editable in the WebUI with
 `PATCH /api/settings`. Request-level fields always override those defaults.
 Fresh settings start at temperature `1.0`, top_p `0.95`, top_k `20`, min_p `0`,
-neutral penalties, `enable_thinking=false`, and `max_tokens` 512 (or the
-configured limit if lower), matching the target checkpoint's
-`generation_config.json`. With `temperature: 0`, sampling is greedy and ignores
-stochastic parameters.
+neutral penalties, `enable_thinking=false`, and `max_tokens` 16384 (or the
+configured limit if lower). With `temperature: 0`, sampling is greedy and
+ignores stochastic parameters.
 
 ---
 
@@ -593,8 +598,11 @@ list/show/delete/requests client subcommands still default to
 - **One request at a time on the model thread.** The single loaded model runs
   on one dedicated thread. Concurrent generations/extractions queue; control
   endpoints (PATCH, GET, vector list/delete) are served immediately by the HTTP
-  event loop. This is a local single-stream prototype, not a batched serving
-  engine.
+  event loop. There is no request-cancel endpoint, so a request with a huge
+  `max_tokens` whose prompt never reaches EOS/stops will occupy the model
+  thread until it finishes (at most the model's context window unless you set
+  `--max-tokens-limit`). This is a local single-stream prototype, not a batched
+  serving engine.
 - **No prompt cache, MTP, or speculative decoding.** Every request prefills its
   prompt from scratch and uses the model's ordinary cache decode path. MTP layers
   are not hooked or used.

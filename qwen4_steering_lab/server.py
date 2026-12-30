@@ -87,9 +87,10 @@ def _parse_max_tokens(
         raise APIError("max_tokens must be an integer", 400, param="max_tokens")
     if value < 1:
         raise APIError("max_tokens must be >= 1", 400, param="max_tokens")
-    if value > engine.max_tokens_limit:
+    limit = getattr(engine, "max_tokens_limit", None)
+    if limit is not None and value > limit:
         raise APIError(
-            f"max_tokens must be <= {engine.max_tokens_limit}",
+            f"max_tokens must be <= {limit}",
             400,
             param="max_tokens",
         )

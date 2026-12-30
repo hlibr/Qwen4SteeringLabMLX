@@ -149,6 +149,14 @@ class Qwen4Backend:
         if not isinstance(hidden_size, int) or hidden_size <= 0:
             raise RuntimeError("could not determine hidden_size from config.json")
         self.hidden_size = hidden_size
+        context_length = text_config.get(
+            "max_position_embeddings", config.get("max_position_embeddings")
+        )
+        if isinstance(context_length, bool) or not isinstance(context_length, int):
+            context_length = None
+        self.context_length = (
+            int(context_length) if context_length and context_length > 0 else None
+        )
 
         self.eos_token_ids = self._collect_eos_ids(config)
         self.generation_defaults = self._read_generation_defaults()

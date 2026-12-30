@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from qwen4_steering_lab.errors import APIError
+from qwen4_steering_lab.engine import clamp_max_tokens
 from qwen4_steering_lab.sampling import SamplingParams, parse_sampling_params, sample_token
 from qwen4_steering_lab.steering import (
     ModelFingerprint,
@@ -412,3 +413,50 @@ class SteeringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClampMaxTokensTests(unittest.TestCase):
+    def test_no_bounds_returns_requested(self):
+        self.assertEqual(clamp_max_tokens(512, 10), 512)
+        self.assertEqual(clamp_max_tokens(10_000_000, 10), 10_000_000)
+
+    def test_configured_limit_caps_requested(self):
+        self.assertEqual(
+            clamp_max_tokens(10_000_000, 10, max_tokens_limit=4096), 4096
+        )
+        self.assertEqual(
+            clamp_max_tokens(100, 10, max_tokens_limit=4096), 100
+        )
+
+    def test_context_window_bounds_remaining_room(self):
+        self.assertEqual(
+            clamp_max_tokens(10_000_000, 10, context_length=8192), 8182
+        )
+        self.assertEqual(
+            clamp_max_tokens(100, 10, context_length=8192), 100
+        )
+
+    def test_limit_and_context_combine_to_the_smaller_bound(self):
+        self.assertEqual(
+            clamp_max_tokens(
+                10_000_000, 10, max_tokens_limit=4096, context_length=8192
+            ),
+            4096,
+        )
+        self.assertEqual(
+            clamp_max_tokens(
+                10_000_000, 5000, max_tokens_limit=4096, context_length=8192
+            ),
+            3192,
+        )
+
+    def test_prompt_that_fills_the_context_still_gets_one_token(self):
+        self.assertEqual(
+            clamp_max_tokens(10_000_000, 8192, context_length=8192), 1
+        )
+        self.assertEqual(
+            clamp_max_tokens(10_000_000, 9000, context_length=8192), 1
+        )
+
+    def test_sub_one_request_is_raised_to_one(self):
+        self.assertEqual(clamp_max_tokens(0, 10), 1)

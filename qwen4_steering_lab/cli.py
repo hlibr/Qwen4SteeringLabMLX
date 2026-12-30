@@ -63,17 +63,23 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     from .server import create_app
     from .settings import SettingsManager, discover_qwen4_models
 
-    if args.max_tokens_limit < 1:
+    if args.max_tokens_limit is not None and args.max_tokens_limit < 1:
         print("--max-tokens-limit must be >= 1", file=sys.stderr)
         return 2
-    if args.max_tokens is not None and not (
-        1 <= args.max_tokens <= args.max_tokens_limit
-    ):
-        print(
-            f"--max-tokens must satisfy 1 <= max_tokens <= {args.max_tokens_limit}",
-            file=sys.stderr,
-        )
-        return 2
+    if args.max_tokens is not None:
+        if args.max_tokens < 1:
+            print("--max-tokens must be >= 1", file=sys.stderr)
+            return 2
+        if (
+            args.max_tokens_limit is not None
+            and args.max_tokens > args.max_tokens_limit
+        ):
+            print(
+                "--max-tokens must be <= "
+                f"{args.max_tokens_limit} (--max-tokens-limit)",
+                file=sys.stderr,
+            )
+            return 2
 
     settings_path = Path(args.settings_file).expanduser().resolve(strict=False)
     try:
@@ -219,11 +225,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             "serve",
             "--settings-file",
             str(settings_path),
-            "--max-tokens-limit",
-            str(args.max_tokens_limit),
-            "--log-level",
-            args.log_level,
         ]
+        if args.max_tokens_limit is not None:
+            exec_args += ["--max-tokens-limit", str(args.max_tokens_limit)]
+        exec_args += ["--log-level", args.log_level]
         os.execve(sys.executable, exec_args, env)
     return 0
 
@@ -341,13 +346,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-tokens",
         type=int,
         default=None,
-        help="default max_tokens when a request omits it (default: saved setting, initially 512)",
+        help="default max_tokens when a request omits it (default: saved setting, initially 16384)",
     )
     serve.add_argument(
         "--max-tokens-limit",
         type=int,
-        default=16384,
-        help="hard upper bound accepted for max_tokens (default: 16384)",
+        default=None,
+        help=(
+            "optional hard upper bound accepted for max_tokens (default: none; "
+            "generation is still bounded by the model's context window)"
+        ),
     )
     serve.add_argument(
         "--settings-file",

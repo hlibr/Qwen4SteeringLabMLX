@@ -500,6 +500,44 @@ class APITests(unittest.TestCase):
         self.assertIn("model.path", response.json()["error"]["message"])
         self.assertEqual(self.control.reasons, [])
 
+    def test_max_tokens_limit_optional(self):
+        # With a configured limit, an oversized request is rejected.
+        response = self.client.post(
+            "/v1/completions",
+            json={"prompt": "hello", "max_tokens": 10_000_000},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("max_tokens must be <=", response.json()["error"]["message"])
+
+        # With no configured limit, oversized requests are accepted; the real
+        # engine clamps them to the model's remaining context window.
+        engine = StubEngine(self.root / "nolimit", self.model_path)
+        engine.max_tokens_limit = None
+        manager = SettingsManager(self.root / "nolimit" / "settings.json")
+        manager.update(
+            {"model": {"path": str(self.model_path), "id": engine.model_id}}
+        )
+        manager.mark_active()
+        app = create_app(
+            engine, manager, boot_id="boot-nolimit", started_at=time.time()
+        )
+        with TestClient(app) as client:
+            status = client.get("/api/status").json()
+            self.assertIsNone(status["max_tokens_limit"])
+            self.assertEqual(
+                status["generation_defaults"]["max_tokens"], 16384
+            )
+            response = client.post(
+                "/v1/completions",
+                json={"prompt": "hello", "max_tokens": 999_999_999},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(engine.calls[-1]["spec"].max_tokens, 999_999_999)
+            self.assertEqual(
+                engine.calls[-1]["spec"].prompt_ids,
+                tuple(engine.encode_raw("hello")),
+            )
+
 
 class FakeControl:
     def __init__(self, ok: bool = True):
