@@ -14,6 +14,9 @@ at `http://127.0.0.1:8000/`.
 > `linear_attn` + 10 `self_attn` layers, ~34–35 GB loaded).
 
 ---
+<img width="1608" height="999" alt="Screenshot 2026-12-30 at 6 38 47 AM" src="https://github.com/user-attachments/assets/e2871db2-65da-4037-8109-f7cf1f84ebbd" />
+
+---
 
 ## What works
 
