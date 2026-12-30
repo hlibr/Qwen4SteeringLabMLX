@@ -165,5 +165,9 @@
   "files": {
     "vectors": "pain_qwen4.npz",
     "manifest": "pain_qwen4.json"
+  },
+  "source": {
+    "prompt_corpora": "the Saw Test (https://clanker.church)",
+    "note": "Positive/negative sentences reuse the Saw Test PAIN25/NEUTRAL corpora; credit 'the Saw Test' with a link to https://clanker.church if you reuse them."
   }
 }

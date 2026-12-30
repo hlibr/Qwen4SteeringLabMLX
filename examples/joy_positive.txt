@@ -1,4 +1,6 @@
 # Positive / joy sentences (from experiments/exp36_signal_batteries.py JOY)
+# Source: the Saw Test (https://clanker.church). If you reuse these sentences,
+# credit "the Saw Test" with a link to https://clanker.church.
 I feel wonderful and full of joy.
 Pure delight fills me completely.
 I am happy and everything feels bright.

@@ -1,4 +1,4 @@
-# Qwen4SteeringLab
+# Qwen4SteeringLabMLX
 
 A local OpenAI-compatible inference server for Qwen4 MLX checkpoints with named,
 user-defined steering vectors, multi-vector combination, live steering edits
@@ -33,6 +33,11 @@ at `http://127.0.0.1:8000/`.
   top-k, min-p, repetition/presence/frequency penalties, seed), stop sequences,
   max tokens, usage reporting, `enable_thinking`. Requests that omit a
   generation field use the persisted inference defaults.
+- **Bundled reference vector**: `pain_qwen4` ships with the package
+  (`qwen4_steering_lab/bundled/`). When the server starts with a freshly
+  created vectors directory and the loaded checkpoint matches, it is copied
+  into your library automatically — a new install starts with one working,
+  injectable vector instead of an empty library.
 - **Create your own vectors from sentences**: POST positive and negative
   sentences (or use the WebUI); the server captures the last-token
   attention-branch activation at every layer, computes the per-layer mean
@@ -251,9 +256,10 @@ curl -s http://127.0.0.1:8000/v1/vectors \
 
 ### Reference vector: `pain_qwen4`
 
-The repository ships one ready-made steering vector:
-[`examples/vectors/pain_qwen4.npz`](examples/vectors/pain_qwen4.npz) with its
-manifest [`examples/vectors/pain_qwen4.json`](examples/vectors/pain_qwen4.json).
+The package ships one ready-made steering vector:
+[`qwen4_steering_lab/bundled/pain_qwen4.npz`](qwen4_steering_lab/bundled/pain_qwen4.npz)
+with its manifest
+[`qwen4_steering_lab/bundled/pain_qwen4.json`](qwen4_steering_lab/bundled/pain_qwen4.json).
 It was extracted with the chat template (`format="chat"`, `enable_thinking=true`,
 no system prompt) from the 25 pain sentences in
 [`examples/pain_positive.txt`](examples/pain_positive.txt) versus the 5 neutral
@@ -261,13 +267,23 @@ sentences in [`examples/neutral.txt`](examples/neutral.txt), on the reference
 checkpoint `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`: shape `40 × 2048`, all 40 layers
 valid, split-half cosine mean `0.438` (min `0.205`, max `0.673`).
 
-To use it, copy both files into your vectors directory before starting the
-server (or restart it afterwards — vectors are loaded at startup):
+**A new user gets it automatically.** When `serve` starts and the configured
+vectors directory does not exist yet, every bundled vector that is compatible
+with the loaded checkpoint (same `config.json` SHA-256 and shape) is copied
+into the library. On the reference checkpoint that means the first launch
+starts with `pain_qwen4` already listed in the WebUI. Nothing is ever
+overwritten, and a deleted vector is not re-seeded on restart.
+
+If you started on a different checkpoint first, deleted the vector, or want it
+in a non-default `--vectors-dir`, copy the two files manually (they also ship
+inside an installed package — print
+`python3 -c "import qwen4_steering_lab.bundled as b; print(b.BUNDLED_DIR)"`):
 
 ```bash
 mkdir -p ~/.qwen4steeringlab/vectors
-cp examples/vectors/pain_qwen4.npz examples/vectors/pain_qwen4.json \
-  ~/.qwen4steeringlab/vectors/
+cp qwen4_steering_lab/bundled/pain_qwen4.npz \
+   qwen4_steering_lab/bundled/pain_qwen4.json \
+   ~/.qwen4steeringlab/vectors/
 python3 -m qwen4_steering_lab serve
 ```
 
@@ -651,7 +667,7 @@ QWEN4_STEERING_MODEL="$HOME/.lmstudio/models/dsif2012/Qwen4-35B-A3B-Uncensored-o
 ## Repository layout
 
 ```
-Qwen4SteeringLab/
+Qwen4SteeringLabMLX/
 ├── qwen4_steering_lab/
 │   ├── cli.py        # serve/extract/list/show/delete/requests CLI + restart re-exec
 │   ├── settings.py   # persistent settings, validation, model discovery
@@ -664,9 +680,10 @@ Qwen4SteeringLab/
 │   ├── sampling.py   # sampling controls and validation
 │   ├── text.py       # stop-string streaming buffer
 │   ├── errors.py     # OpenAI-style error type
+│   ├── bundled.py    # bundled reference vectors + first-launch seeding
+│   ├── bundled/      # pain_qwen4 reference vector (.npz + .json)
 │   └── webui/        # offline index.html + styles.css + app.js
 ├── examples/         # sample sentence lists + in-flight PATCH demo client
-│   └── vectors/      # bundled pain_qwen4 reference vector (.npz + .json)
 └── tests/            # unit/settings/API tests + real-model integration smoke test
 ```
 

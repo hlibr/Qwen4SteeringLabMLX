@@ -235,6 +235,19 @@ def main() -> int:
         model_id = health["model"]
         ok(f"model metadata: {model_id}, branches={info['branch_counts']}")
 
+        # --- bundled reference vector auto-seeding ---
+        status, _, bundled_list = client.request("GET", "/v1/vectors")
+        assert status == 200
+        bundled_names = {m["name"] for m in bundled_list["vectors"]}
+        assert "pain_qwen4" in bundled_names, bundled_names
+        status, _, seeded_manifest = client.request("GET", "/v1/vectors/pain_qwen4")
+        assert status == 200
+        assert seeded_manifest["model"]["config_sha256"] == info["config_sha256"]
+        assert seeded_manifest["extraction"]["format"] == "chat"
+        assert (vectors_dir / "pain_qwen4.npz").is_file()
+        assert (vectors_dir / "pain_qwen4.json").is_file()
+        ok("bundled reference vector 'pain_qwen4' auto-seeded into fresh vectors dir")
+
         status, _, models = client.request("GET", "/v1/models")
         assert status == 200 and models["data"][0]["id"] == model_id
         status, _, model_obj = client.request("GET", f"/v1/models/{model_id}")
@@ -356,7 +369,7 @@ def main() -> int:
         assert status == 200 and chat_manifest["extraction"]["format"] == "chat"
         status, _, listed = client.request("GET", "/v1/vectors")
         names = [m["name"] for m in listed["vectors"]]
-        assert set(names) == {"joy", "pain", "chatjoy"}, names
+        assert set(names) == {"joy", "pain", "chatjoy", "pain_qwen4"}, names
         status, _, shown = client.request("GET", "/v1/vectors/joy")
         assert status == 200 and shown["name"] == "joy"
         status, _, missing = client.request("GET", "/v1/vectors/nope")
@@ -856,7 +869,7 @@ def main() -> int:
         status, _, status_after_settings = client.request("GET", "/api/status")
         assert status == 200
         assert status_after_settings["generation_defaults"] == generation_values
-        assert status_after_settings["vectors_count"] == 2
+        assert status_after_settings["vectors_count"] == 3
         ok("persisted inference/steering defaults; omitted max_tokens honored")
 
         # --- restart through the API with a new port and model id ---
@@ -935,6 +948,7 @@ def main() -> int:
         assert {item["name"] for item in post_vectors["vectors"]} == {
             "joy",
             "pain",
+            "pain_qwen4",
         }
         status, _, post_models = new_client.request("GET", "/v1/models")
         assert status == 200 and post_models["data"][0]["id"] == new_model_id

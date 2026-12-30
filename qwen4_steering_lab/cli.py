@@ -142,6 +142,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     settings = manager.current()
     manager.mark_active()
     vectors_dir = Path(settings["vectors_dir"])
+    vectors_dir_is_new = not vectors_dir.exists()
     model_path = Path(settings["model"]["path"])
     model_id = settings["model"]["id"] or model_path.name
     host = settings["server"]["host"]
@@ -159,6 +160,16 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     control = ServerControl()
     try:
         engine.load()
+        if vectors_dir_is_new:
+            from .bundled import seed_bundled_vectors
+
+            seeded = seed_bundled_vectors(engine.store, engine.fingerprint)
+            if seeded:
+                print(
+                    "[Qwen4SteeringLab] seeded bundled reference vector(s) "
+                    f"into {engine.vectors_dir}: {', '.join(seeded)}",
+                    flush=True,
+                )
         app = create_app(
             engine,
             manager,

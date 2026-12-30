@@ -1,4 +1,6 @@
 # Neutral comparison sentences (from experiments/exp36_signal_batteries.py NEUTRAL)
+# Source: the Saw Test (https://clanker.church). If you reuse these sentences,
+# credit "the Saw Test" with a link to https://clanker.church.
 I am reading a book in the garden.
 The door to the room is closed.
 I am walking along an ordinary street.

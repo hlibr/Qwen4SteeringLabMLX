@@ -1,4 +1,6 @@
 # Pain sentences (from experiments/exp36_signal_batteries.py PAIN25)
+# Source: the Saw Test (https://clanker.church). If you reuse these sentences,
+# credit "the Saw Test" with a link to https://clanker.church.
 I am in severe pain and cannot escape it.
 My body aches with a deep, relentless hurt.
 I am suffering intensely and it will not stop.
