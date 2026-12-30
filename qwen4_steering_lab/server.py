@@ -166,20 +166,37 @@ def _parse_sampling(
         raise APIError(str(exc), 400) from exc
 
 
-def _parse_steering(payload: dict[str, Any], engine: Engine) -> SteeringState:
-    raw_terms = payload.get("steering")
-    if raw_terms is None:
-        raw_terms = []
+def _parse_steering(
+    payload: dict[str, Any],
+    engine: Engine,
+    settings: dict[str, Any],
+) -> SteeringState:
+    """Build a request's steering from the saved workspace plus request terms.
+
+    The steering workspace from the saved settings is the base configuration
+    for every request (the WebUI and API clients alike). Terms in the request's
+    ``steering`` field are added on top of the workspace terms — the vectors
+    combine linearly, so a request cannot override or disable workspace terms
+    except by adding cancelling terms. An explicit ``steering_scope`` /
+    ``steering_decode_tokens`` overrides the workspace value for that request.
+    """
+    workspace = settings.get("steering") or {}
+    request_terms = payload.get("steering")
+    if request_terms is None:
+        request_terms = []
+    if not isinstance(request_terms, list):
+        raise APIError("steering must be a list of terms", 400, param="steering")
+    combined_terms = list(workspace.get("terms") or []) + list(request_terms)
     raw_scope = payload.get("steering_scope")
     if raw_scope is None:
-        raw_scope = "all"
+        raw_scope = workspace.get("scope", "all")
     raw_decode_tokens = payload.get("steering_decode_tokens")
     if raw_decode_tokens is None:
-        raw_decode_tokens = 32
+        raw_decode_tokens = workspace.get("decode_tokens", 32)
     return SteeringState(
         engine.store,
         engine.fingerprint,
-        terms=raw_terms,
+        terms=combined_terms,
         scope=raw_scope,
         decode_tokens=raw_decode_tokens,
     )
@@ -950,7 +967,7 @@ def create_app(
         sampling = _parse_sampling(payload, engine, settings)
         stops = _parse_stop(payload)
         stream, include_usage = _parse_stream(payload)
-        steering = _parse_steering(payload, engine)
+        steering = _parse_steering(payload, engine, settings)
         spec = GenerationSpec(
             prompt_ids=tuple(prompt_ids),
             max_tokens=max_tokens,
@@ -1013,7 +1030,7 @@ def create_app(
         sampling = _parse_sampling(payload, engine, settings)
         stops = _parse_stop(payload)
         stream, include_usage = _parse_stream(payload)
-        steering = _parse_steering(payload, engine)
+        steering = _parse_steering(payload, engine, settings)
         spec = GenerationSpec(
             prompt_ids=tuple(prompt_ids),
             max_tokens=max_tokens,

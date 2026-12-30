@@ -517,6 +517,108 @@ class APITests(unittest.TestCase):
         self.assertEqual(finished.status_code, 409)
         self.assertEqual(finished.json()["error"]["code"], "request_finished")
 
+    def test_workspace_steering_applies_to_all_requests_additively(self):
+        self._save_joy()
+        self.manager.update(
+            {
+                "steering": {
+                    "terms": [{"vector": "joy", "scale": 2.0, "layers": None}],
+                    "scope": "prefill+k",
+                    "decode_tokens": 7,
+                }
+            }
+        )
+
+        # A request without steering uses the saved workspace as its base.
+        response = self.client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        config = self.engine.calls[-1]["state"].steering.config_dict()
+        self.assertEqual(
+            config["steering"],
+            [{"vector": "joy", "scale": 2.0, "layers": None}],
+        )
+        self.assertEqual(config["steering_scope"], "prefill+k")
+        self.assertEqual(config["steering_decode_tokens"], 7)
+
+        # Request terms are added on top of the workspace terms.
+        response = self.client.post(
+            "/v1/completions",
+            json={
+                "prompt": "raw prompt",
+                "steering": [{"vector": "joy", "scale": 0.5}],
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        config = self.engine.calls[-1]["state"].steering.config_dict()
+        self.assertEqual(
+            config["steering"],
+            [
+                {"vector": "joy", "scale": 2.0, "layers": None},
+                {"vector": "joy", "scale": 0.5, "layers": None},
+            ],
+        )
+        self.assertEqual(config["steering_scope"], "prefill+k")
+
+        # Explicit request scope/decode override the workspace for this request;
+        # an empty steering list still gets the workspace base.
+        response = self.client.post(
+            "/v1/chat/completions",
+            json={
+                "messages": [{"role": "user", "content": "hi"}],
+                "steering": [],
+                "steering_scope": "prefill",
+                "steering_decode_tokens": 2,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        config = self.engine.calls[-1]["state"].steering.config_dict()
+        self.assertEqual(
+            config["steering"],
+            [{"vector": "joy", "scale": 2.0, "layers": None}],
+        )
+        self.assertEqual(config["steering_scope"], "prefill")
+        self.assertEqual(config["steering_decode_tokens"], 2)
+
+        # Cancelling workspace terms is additive too: an opposite-scale term
+        # cancels the workspace term.
+        response = self.client.post(
+            "/v1/completions",
+            json={
+                "prompt": "raw prompt",
+                "steering": [{"vector": "joy", "scale": -2.0}],
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        config = self.engine.calls[-1]["state"].steering.config_dict()
+        self.assertEqual(
+            config["steering"],
+            [
+                {"vector": "joy", "scale": 2.0, "layers": None},
+                {"vector": "joy", "scale": -2.0, "layers": None},
+            ],
+        )
+
+        # Clearing the workspace removes the base steering again.
+        self.manager.update(
+            {
+                "steering": {
+                    "terms": [],
+                    "scope": "all",
+                    "decode_tokens": 32,
+                }
+            }
+        )
+        response = self.client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        config = self.engine.calls[-1]["state"].steering.config_dict()
+        self.assertEqual(config["steering"], [])
+
     # -- restart ------------------------------------------------------------
     def test_restart_endpoint_requests_controlled_restart(self):
         self.client.patch(

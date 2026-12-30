@@ -1285,7 +1285,8 @@
     const terms = state.steering.terms;
     const info = $("playground-steering-info");
     if (!terms.length) {
-      info.textContent = "Steering: baseline (no vectors injected)";
+      info.textContent =
+        "Steering: baseline (workspace empty — the workspace applies to every request)";
       return;
     }
     const incompatible = terms.some((term) => {
@@ -1300,7 +1301,7 @@
         ? `prefill+k (k=${state.steering.decodeTokens})`
         : state.steering.scope;
     info.textContent =
-      `Steering: ${summary} · scope ${scopeText}` +
+      `Steering: ${summary} · scope ${scopeText} (applies to every request)` +
       (incompatible ? " · includes vectors from another model" : "");
   }
 
@@ -1401,6 +1402,24 @@
         state.steeringSaveAgain = false;
         scheduleSteeringSave(60);
       }
+    }
+  }
+
+  async function flushSteeringSave() {
+    // Persist the current steering workspace before the server applies it to
+    // a new request (the playground no longer sends steering itself).
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (state.steeringSaveTimer) {
+        clearTimeout(state.steeringSaveTimer);
+        state.steeringSaveTimer = null;
+      }
+      if (state.steeringSaving) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        continue;
+      }
+      state.steeringSaveAgain = false;
+      await saveSteeringDefaults();
+      return;
     }
   }
 
@@ -1973,7 +1992,8 @@
     }
     payload.stream = stream;
     if (stream) payload.stream_options = { include_usage: true };
-    Object.assign(payload, steeringPayload());
+    // Steering is not sent per request: the server applies the saved steering
+    // workspace to every request as its base steering.
 
     resetPlaygroundOutput();
     setPlaygroundOutputPlaceholder(stream ? "Connecting…" : "Generating…");
@@ -1988,6 +2008,7 @@
 
     let requestId = null;
     try {
+      await flushSteeringSave();
       let response;
       try {
         response = await fetch(endpoint, {

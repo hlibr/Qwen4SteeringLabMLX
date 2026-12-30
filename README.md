@@ -50,11 +50,14 @@ at `http://127.0.0.1:8000/`.
   attention-branch activation at every layer, computes the per-layer mean
   difference, and stores a normalized vector. Vectors are persisted as
   `<name>.npz` + `<name>.json`.
-- **Per-request steering**: include a list of `{vector, scale, layers?}` terms
-  in a request. Terms are summed per layer:
+- **Steering workspace + additive per-request steering**: the saved steering
+  workspace is the base steering for **every** request (WebUI playground and
+  API clients alike). A request can add its own `{vector, scale, layers?}`
+  terms on top of the workspace terms — they are additive, not an override.
+  Terms are summed per layer:
   `delta[layer] = sum(scale * vector[vector][layer])`. In the WebUI, inject or
-  de-inject vectors, edit each term's intensity and optional layer mask, and
-  choose the steering scope.
+  de-inject vectors in the workspace, edit each term's intensity and optional
+  layer mask, and choose the steering scope.
 - **Combine several vectors**: multiple terms add linearly; positive and
   negative scales work; scale `0` is a no-op; opposite equal terms cancel.
   Optionally target specific layers per term (`layers: [20, 21]`).
@@ -162,12 +165,15 @@ live steering feedback.
   term**, edit each term's intensity (`scale`, up to ±100) and optional layer
   mask, de-inject individual terms or **De-inject all**, and choose scope
   (`all`, `prefill`, `prefill+k` with `k`). The workspace starts baseline
-  (steering off); the configuration is saved as WebUI defaults. For a new
-  playground request the current workspace steering is attached explicitly;
-  API requests that omit `steering` remain baseline. While a streaming request
-  is running, it can be selected as the **live target**: edits apply on the next
-  decode forward, either automatically (debounced) or via **Apply now**. Edits
-  to a finished request are rejected with `409`.
+  (steering off) and is saved with the settings; the server applies it as the
+  base steering for all requests — the WebUI playground and any external API
+  client. Request-level `steering` terms are added on top of the workspace
+  terms (additive); a request's `steering_scope` / `steering_decode_tokens`
+  override the workspace values for that request. While a streaming request
+  is running, it can be selected as the **live target**: edits replace the
+  running request's steering snapshot on the next decode forward, either
+  automatically (debounced) or via **Apply now**. Edits to a finished request
+  are rejected with `409`.
 - **Steering vectors**: create a named vector from positive and negative/neutral
   sentences (raw or chat template, optional system message and thinking),
   inspect its manifest (source sentences, model fingerprint, layer stats,
@@ -343,8 +349,11 @@ curl -s http://127.0.0.1:8000/v1/chat/completions \
   }' | python3 -m json.tool
 ```
 
-Omit `steering` (or pass `"steering": []`) for baseline inference. Combine
-vectors and target layers:
+Requests that omit `steering` (or pass `"steering": []`) use the saved steering
+workspace; with an empty workspace — the fresh default — that is baseline
+inference. Request terms are additive on top of the workspace terms, so cancel
+a workspace term by adding an opposite-scale term of the same vector (or clear
+the workspace in the WebUI). Combine vectors and target layers:
 
 ```json
 "steering": [
@@ -490,12 +499,12 @@ steering remains part of the cached context.
 
 | Field | Type | Description |
 |---|---|---|
-| `steering` | list of terms | Replaces the request's active steering terms. `[]` = off. Max 32 terms. |
+| `steering` | list of terms | **Additive** terms added on top of the saved steering workspace terms (they do not replace the workspace). Omitted or `[]` = workspace terms only. Workspace + request terms: max 32. |
 | term `vector` | string | Name of an extracted vector (required). |
 | term `scale` | number | Strength; default `1.0`; finite, `abs(scale) <= 100`. |
 | term `layers` | list of ints or null | Optional layer indices; `null`/omitted = all layers. Non-empty, unique, in range. |
-| `steering_scope` | string | `"all"` (default), `"prefill"`, or `"prefill+k"`. |
-| `steering_decode_tokens` | int | `k` for `prefill+k`, 1–4096, default `32`. |
+| `steering_scope` | string | `"all"`, `"prefill"`, or `"prefill+k"`; defaults to the saved workspace scope (initially `"all"`). Overrides the workspace scope for this request. |
+| `steering_decode_tokens` | int | `k` for `prefill+k`, 1–4096; defaults to the saved workspace value (initially `32`). Overrides the workspace value for this request. |
 
 Unknown keys in a steering term or PATCH body are rejected so typos do not
 silently do nothing. A request's steering is private to that request (requests
@@ -582,8 +591,12 @@ including `model`, `stats`, `split_half_cosine`, `num_layers`, `hidden_size`,
 
 `PATCH /v1/requests/{id}/steering` accepts any subset of `steering`,
 `steering_scope`, `steering_decode_tokens` (at least one); it validates
-everything before atomically updating and bumps `steering_epoch`. Returns 404
-for unknown request and 409 if the request is no longer active.
+everything before atomically updating and bumps `steering_epoch`. Unlike
+request-level steering, a PATCH sets the running request's **effective**
+steering outright (`steering` replaces its current terms; `[]` turns steering
+off for that request), so live edits are idempotent and the workspace is not
+re-added. Returns 404 for unknown request and 409 if the request is no longer
+active.
 
 `PATCH /api/settings` accepts partial updates such as
 `{"generation": {"temperature": 0.4}}`, `{"server": {"host": "127.0.0.1",

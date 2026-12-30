@@ -919,7 +919,7 @@ def main() -> int:
         assert on_disk["steering"] == steering_values
 
         # Omitting max_tokens uses the saved default (3), not the old 512.
-        status, _, defaulted = client.request(
+        status, defaulted_headers, defaulted = client.request(
             "POST",
             "/v1/chat/completions",
             {
@@ -935,6 +935,47 @@ def main() -> int:
         assert status == 200, (status, defaulted)
         assert 0 < defaulted["usage"]["completion_tokens"] <= 3, defaulted
         assert defaulted["choices"][0]["finish_reason"] == "length", defaulted
+
+        # The saved steering workspace is the base steering for requests that
+        # omit steering (not just WebUI playground requests).
+        defaulted_id = defaulted_headers.get("x-request-id")
+        assert defaulted_id == defaulted["id"]
+        status, _, defaulted_info = client.request(
+            "GET", f"/v1/requests/{defaulted_id}"
+        )
+        assert status == 200, (status, defaulted_info)
+        assert defaulted_info["steering"] == [
+            {"vector": "joy", "scale": 2.5, "layers": None}
+        ], defaulted_info
+        assert defaulted_info["steering_scope"] == "prefill+k"
+        assert defaulted_info["steering_decode_tokens"] == 4
+
+        # Request steering terms are added on top of the workspace terms; an
+        # explicit request scope overrides the workspace scope for that request.
+        status, added_headers, added = client.request(
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": model_id,
+                "messages": [{"role": "user", "content": "Hello"}],
+                "steering": [{"vector": "sadness", "scale": 1.0}],
+                "steering_scope": "all",
+            },
+        )
+        assert status == 200, (status, added)
+        added_id = added_headers.get("x-request-id")
+        status, _, added_info = client.request("GET", f"/v1/requests/{added_id}")
+        assert status == 200, (status, added_info)
+        assert added_info["steering"] == [
+            {"vector": "joy", "scale": 2.5, "layers": None},
+            {"vector": "sadness", "scale": 1.0, "layers": None},
+        ], added_info
+        assert added_info["steering_scope"] == "all"
+        assert added_info["steering_decode_tokens"] == 4
+        ok(
+            "steering workspace applies to all requests; request terms are "
+            "additive and scope can be overridden per request"
+        )
 
         status, _, bad_settings = client.request(
             "PATCH", "/api/settings", {"generation": {"top_p": 0}}
