@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from __future__ import annotations
+
 from collections.abc import Sequence
 
 
@@ -53,3 +55,73 @@ class StopTextBuffer:
         piece = full_text[self.emitted_len :]
         self.emitted_len = len(full_text)
         return piece
+
+
+class ThinkingChannelRouter:
+    """Route a stop-buffered text stream into reasoning and content channels.
+
+    The caller recomputes the full visible text each step as an ordered list of
+    ``(channel, text)`` segments (channel is ``"reasoning"`` or ``"content"``)
+    and feeds the newly emitted contiguous piece. Pieces are split at segment
+    boundaries, so a piece that spans the reasoning/reply transition produces
+    one reasoning chunk followed by one content chunk, in stream order.
+
+    Leading whitespace of each channel is dropped until the channel's first
+    non-whitespace text, so the reply does not begin with the newline the model
+    emits right after the closing think tag. The internal cursor counts raw
+    characters, so tracking stays correct even for dropped whitespace.
+    """
+
+    def __init__(self) -> None:
+        self.consumed = 0
+        self.started: set[str] = set()
+        self.reasoning_parts: list[str] = []
+        self.content_parts: list[str] = []
+
+    @property
+    def reasoning(self) -> str:
+        return "".join(self.reasoning_parts)
+
+    @property
+    def content(self) -> str:
+        return "".join(self.content_parts)
+
+    def route(
+        self, segments: Sequence[tuple[str, str]], piece: str
+    ) -> list[tuple[str, str]]:
+        if not piece:
+            return []
+        start = self.consumed
+        end = start + len(piece)
+        raw: list[tuple[str, str]] = []
+        offset = 0
+        for channel, text in segments:
+            seg_start = offset
+            seg_end = offset + len(text)
+            offset = seg_end
+            if seg_end <= start:
+                continue
+            if seg_start >= end:
+                break
+            chunk = text[max(seg_start, start) - seg_start : min(seg_end, end) - seg_start]
+            if chunk:
+                raw.append((channel, chunk))
+
+        out: list[tuple[str, str]] = []
+        for channel, chunk in raw:
+            if channel in self.started:
+                out.append((channel, chunk))
+                continue
+            stripped = chunk.lstrip()
+            if not stripped:
+                continue
+            self.started.add(channel)
+            out.append((channel, stripped))
+
+        self.consumed = end
+        for channel, chunk in out:
+            if channel == "reasoning":
+                self.reasoning_parts.append(chunk)
+            else:
+                self.content_parts.append(chunk)
+        return out

@@ -1838,9 +1838,25 @@
     const out = $("playground-output");
     out.textContent = "";
     out.classList.remove("is-placeholder", "is-error");
+    const reasoning = $("playground-reasoning");
+    reasoning.textContent = "";
+    reasoning.hidden = true;
     $("playground-finish").textContent = "";
     $("playground-usage").textContent = "";
     $("playground-request-meta").textContent = "";
+  }
+
+  function appendPlaygroundText(channel, piece) {
+    if (!piece) return null;
+    if (channel === "reasoning") {
+      const reasoning = $("playground-reasoning");
+      reasoning.hidden = false;
+      reasoning.textContent += piece;
+      return reasoning;
+    }
+    const out = $("playground-output");
+    out.textContent += piece;
+    return out;
   }
 
   async function consumeSSE(response, onEvent) {
@@ -1983,6 +1999,7 @@
       if (stream) {
         if (requestId) setLiveTarget(requestId);
         let text = "";
+        let reasonText = "";
         let finishReason = null;
         let usage = null;
         let firstChunk = true;
@@ -1999,27 +2016,39 @@
           const choice = choices[0];
           if (choice.finish_reason) finishReason = choice.finish_reason;
           let piece = "";
+          let channel = "content";
           if (mode === "chat") {
             const delta = choice.delta || {};
-            piece = typeof delta.content === "string" ? delta.content : "";
+            if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
+              piece = delta.reasoning_content;
+              channel = "reasoning";
+            } else {
+              piece = typeof delta.content === "string" ? delta.content : "";
+            }
           } else {
             piece = typeof choice.text === "string" ? choice.text : "";
           }
           if (!piece) return;
-          const out = $("playground-output");
-          const atBottom =
-            out.scrollHeight - out.scrollTop - out.clientHeight < 60;
           if (firstChunk) {
+            const out = $("playground-output");
             out.textContent = "";
             out.classList.remove("is-placeholder", "is-error");
             firstChunk = false;
           }
-          text += piece;
-          out.textContent = text;
-          if (atBottom) out.scrollTop = out.scrollHeight;
+          const target = appendPlaygroundText(channel, piece);
+          if (channel === "reasoning") {
+            reasonText += piece;
+          } else {
+            text += piece;
+          }
+          if (target) {
+            const atBottom =
+              target.scrollHeight - target.scrollTop - target.clientHeight < 60;
+            if (atBottom) target.scrollTop = target.scrollHeight;
+          }
         });
 
-        if (!text) {
+        if (!text && !reasonText) {
           setPlaygroundOutputPlaceholder("(empty response)");
         }
         $("playground-finish").textContent = finishReason
@@ -2036,15 +2065,20 @@
           throw new Error("Server returned an invalid JSON response.");
         }
         const choice = body.choices && body.choices[0];
-        const text =
-          mode === "chat"
-            ? choice && choice.message && choice.message.content
-            : choice && choice.text;
+        const message = mode === "chat" ? choice && choice.message : null;
+        const reasoning = message && message.reasoning_content;
+        const text = mode === "chat" ? message && message.content : choice && choice.text;
+        if (reasoning) {
+          appendPlaygroundText("reasoning", reasoning);
+        }
         if (text) {
           $("playground-output").textContent = text;
           $("playground-output").classList.remove("is-placeholder", "is-error");
-        } else {
+        } else if (!reasoning) {
           setPlaygroundOutputPlaceholder("(empty response)");
+        } else {
+          $("playground-output").textContent = "";
+          $("playground-output").classList.remove("is-placeholder", "is-error");
         }
         const finishReason = choice && choice.finish_reason;
         $("playground-finish").textContent = finishReason

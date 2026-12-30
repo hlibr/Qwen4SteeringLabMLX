@@ -254,6 +254,7 @@ class APITests(unittest.TestCase):
         self.assertEqual(response.headers["x-request-id"], body["id"])
         self.assertEqual(len(self.engine.calls), 1)
         call = self.engine.calls[-1]
+        self.assertTrue(call["spec"].split_thinking)
         self.assertTrue(call["enable_thinking"])
         self.assertEqual(call["messages"], [{"role": "user", "content": "hello"}])
         self.assertEqual(call["spec"].max_tokens, 77)
@@ -295,6 +296,7 @@ class APITests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         call = self.engine.calls[-1]
         self.assertEqual(call["prompt"], "raw prompt")
+        self.assertFalse(call["spec"].split_thinking)
         self.assertEqual(call["spec"].max_tokens, 77)
         self.assertEqual(call["spec"].sampling.temperature, 0.25)
         self.assertEqual(response.json()["object"], "text_completion")
@@ -330,6 +332,48 @@ class APITests(unittest.TestCase):
         )
         self.assertEqual(text, "hi")
         self.assertTrue(any(chunk.get("usage") for chunk in chunks))
+
+    def test_chat_reasoning_content_split(self):
+        self.engine.reasoning_text = "pondering deeply"
+        response = self.client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        message = response.json()["choices"][0]["message"]
+        self.assertEqual(message["reasoning_content"], "pondering deeply")
+        self.assertEqual(message["content"], "hi")
+
+        # Without thinking there is no reasoning field at all.
+        self.engine.reasoning_text = None
+        response = self.client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        message = response.json()["choices"][0]["message"]
+        self.assertNotIn("reasoning_content", message)
+        self.assertEqual(message["content"], "hi")
+
+    def test_streaming_chat_reasoning_deltas(self):
+        self.engine.reasoning_text = "pondering"
+        response = self.client.post(
+            "/v1/chat/completions",
+            json={"messages": [{"role": "user", "content": "hi"}], "stream": True},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        deltas = []
+        for line in response.text.splitlines():
+            if line.startswith("data: "):
+                raw = line[len("data: ") :]
+                if raw == "[DONE]":
+                    continue
+                for choice in json.loads(raw).get("choices", []):
+                    if choice.get("delta"):
+                        deltas.append(choice["delta"])
+        self.assertEqual(deltas[0], {"role": "assistant"})
+        self.assertEqual(deltas[1], {"reasoning_content": "pondering"})
+        self.assertEqual(deltas[2], {"content": "hi"})
 
     # -- vectors and request steering -------------------------------------
     def test_vector_list_show_delete_and_create_validation(self):
@@ -578,6 +622,7 @@ class StubEngine:
         )
         self.calls: list[dict] = []
         self.extract_calls: list[dict] = []
+        self.reasoning_text: str | None = None
         self.closed = False
 
     def model_info(self):
@@ -623,6 +668,14 @@ class StubEngine:
             state.mark_running()
             state.record_token()
             if emit is not None:
+                if self.reasoning_text:
+                    emit(
+                        {
+                            "type": "delta",
+                            "text": self.reasoning_text,
+                            "channel": "reasoning",
+                        }
+                    )
                 emit({"type": "delta", "text": "hi"})
             state.finish("completed", "stop")
             future.set_result(
@@ -630,6 +683,8 @@ class StubEngine:
                     "request_id": state.request_id,
                     "model": state.model,
                     "text": "hi",
+                    "reasoning": self.reasoning_text,
+                    "content": "hi",
                     "finish_reason": "stop",
                     "prompt_tokens": state.prompt_tokens,
                     "completion_tokens": 1,

@@ -434,12 +434,14 @@ def _build_stream_response(
                     if not piece:
                         continue
                     if kind == "chat":
+                        channel = payload.get("channel", "content")
+                        key = "reasoning_content" if channel == "reasoning" else "content"
                         yield _sse(
                             _chat_chunk(
                                 request_id,
                                 created,
                                 model,
-                                {"content": piece},
+                                {key: piece},
                                 None,
                             )
                         )
@@ -954,6 +956,7 @@ def create_app(
             max_tokens=max_tokens,
             sampling=sampling,
             stops=stops,
+            split_thinking=True,
         )
         state = _new_request_state(
             engine,
@@ -977,6 +980,13 @@ def create_app(
             state.request_cancel()
             raise
         response.headers["X-Request-Id"] = state.request_id
+        message: dict[str, Any] = {
+            "role": "assistant",
+            "content": result.get("content", result["text"]),
+        }
+        reasoning = result.get("reasoning")
+        if reasoning:
+            message["reasoning_content"] = reasoning
         return {
             "id": state.request_id,
             "object": "chat.completion",
@@ -985,10 +995,7 @@ def create_app(
             "choices": [
                 {
                     "index": 0,
-                    "message": {
-                        "role": "assistant",
-                        "content": result["text"],
-                    },
+                    "message": message,
                     "finish_reason": result["finish_reason"],
                 }
             ],

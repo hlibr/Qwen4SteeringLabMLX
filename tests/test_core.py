@@ -15,7 +15,7 @@ from qwen4_steering_lab.steering import (
     compute_layer_deltas,
     steering_applies,
 )
-from qwen4_steering_lab.text import StopTextBuffer
+from qwen4_steering_lab.text import StopTextBuffer, ThinkingChannelRouter
 from qwen4_steering_lab.vectors import (
     VectorStore,
     direction_from_activations,
@@ -460,3 +460,69 @@ class ClampMaxTokensTests(unittest.TestCase):
 
     def test_sub_one_request_is_raised_to_one(self):
         self.assertEqual(clamp_max_tokens(0, 10), 1)
+
+
+class ThinkingChannelRouterTests(unittest.TestCase):
+    def test_all_content_stream(self):
+        router = ThinkingChannelRouter()
+        segments = [("content", "hello world")]
+        self.assertEqual(router.route(segments, "hello"), [("content", "hello")])
+        self.assertEqual(router.route(segments, " wo"), [("content", " wo")])
+        self.assertEqual(router.route(segments, "rld"), [("content", "rld")])
+        self.assertEqual(router.content, "hello world")
+        self.assertEqual(router.reasoning, "")
+
+    def test_reasoning_then_content_with_whitespace_drop(self):
+        router = ThinkingChannelRouter()
+        self.assertEqual(
+            router.route([("reasoning", "Let me")], "Let me"),
+            [("reasoning", "Let me")],
+        )
+        self.assertEqual(
+            router.route([("reasoning", "Let me think.")], " think."),
+            [("reasoning", " think.")],
+        )
+        # The newline pair right after the closing think tag is dropped.
+        self.assertEqual(
+            router.route(
+                [("reasoning", "Let me think."), ("content", "\n\n")], "\n\n"
+            ),
+            [],
+        )
+        self.assertEqual(
+            router.route(
+                [("reasoning", "Let me think."), ("content", "\n\nParis")],
+                "Paris",
+            ),
+            [("content", "Paris")],
+        )
+        self.assertEqual(router.reasoning, "Let me think.")
+        self.assertEqual(router.content, "Paris")
+
+    def test_piece_spanning_boundary_splits_in_stream_order(self):
+        router = ThinkingChannelRouter()
+        router.route([("reasoning", "Okay")], "Okay")
+        segments = [("reasoning", "Okay, done"), ("content", "\n\nAnswer")]
+        self.assertEqual(
+            router.route(segments, ", done\n\nAnswer"),
+            [("reasoning", ", done"), ("content", "Answer")],
+        )
+        self.assertEqual(router.reasoning, "Okay, done")
+        self.assertEqual(router.content, "Answer")
+
+    def test_content_prefix_then_reasoning(self):
+        router = ThinkingChannelRouter()
+        segments = [("content", "Hi"), ("reasoning", " ponder")]
+        self.assertEqual(
+            router.route(segments, "Hi ponder"),
+            [("content", "Hi"), ("reasoning", "ponder")],
+        )
+
+    def test_leading_reasoning_whitespace_dropped(self):
+        router = ThinkingChannelRouter()
+        self.assertEqual(router.route([("reasoning", "  ")], "  "), [])
+        self.assertEqual(
+            router.route([("reasoning", "  Okay")], " Okay"),
+            [("reasoning", "Okay")],
+        )
+        self.assertEqual(router.reasoning, "Okay")

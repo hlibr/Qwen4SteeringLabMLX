@@ -169,7 +169,9 @@ live steering feedback.
 - **Playground and requests**: send a chat message (optional system message) or
   a raw completion with streaming enabled/disabled. The playground omits
   generation fields so the saved inference defaults apply, and attaches the
-  steering workspace. The Requests panel lists active/recent requests with
+  steering workspace. With thinking enabled, the model's reasoning streams into
+  a separate *italic* block above the reply, so the two never run together. The
+  Requests panel lists active/recent requests with
   steering/epoch/applied-step summaries and lets you choose the live target.
 
 The WebUI has no authentication. Keep the default `127.0.0.1` bind unless you
@@ -498,6 +500,12 @@ are queued/serialized on the single model thread; see limitations).
   `{"type":"text","text":...}` parts), `enable_thinking` (bool, default from
   persisted inference defaults, initially false; Qwen4 chat template adds the
   "Reasoning effort is set to off." system line when false).
+- **Reasoning separation**: when the model thinks (`enable_thinking=true`), the
+  reasoning is returned as `message.reasoning_content` next to
+  `message.content` (non-stream), and streamed as `delta.reasoning_content`
+  chunks before the `delta.content` reply (streaming). The think tags
+  themselves are never included in either field; each field starts at its first
+  non-whitespace text. Raw completions keep the single concatenated `text`.
 - Completions: `prompt` (string or list of token ids; raw template-less prompt)
   and the same generation fields below. List-of-prompts is not supported.
 - `max_tokens` or `max_completion_tokens` (default from persisted inference
@@ -606,9 +614,11 @@ list/show/delete/requests client subcommands still default to
 - **No prompt cache, MTP, or speculative decoding.** Every request prefills its
   prompt from scratch and uses the model's ordinary cache decode path. MTP layers
   are not hooked or used.
-- **Text-only prototype.** No tools, vision, logprobs, multiple choices,
-  JSON-schema enforcement, or reasoning-content separation; `enable_thinking`
-  renders the Qwen4 template switch but the response returns only assistant text.
+- **Text-only prototype.** No tools, vision, logprobs, multiple choices, or
+  JSON-schema enforcement. `enable_thinking` renders the Qwen4 template switch
+  and the response separates reasoning into `reasoning_content` (see above);
+  there is no separate streaming reasoning summary or token-level reasoning
+  accounting.
 - **Single model fingerprint and one loaded model.** Vectors are validated
   against the loaded checkpoint's config hash and shape. They are not portable
   across models, quantizations, or different hook points; compatible vectors

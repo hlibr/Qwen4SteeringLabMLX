@@ -23,7 +23,7 @@ from .steering import (
     compute_layer_deltas,
     steering_applies,
 )
-from .text import StopTextBuffer
+from .text import StopTextBuffer, ThinkingChannelRouter
 from .vectors import (
     VectorStore,
     direction_from_activations,
@@ -42,6 +42,85 @@ class GenerationSpec:
     max_tokens: int
     sampling: SamplingParams
     stops: tuple[str, ...]
+    # Chat requests split streamed pieces into reasoning/content channels;
+    # raw completions keep the single unmodified text stream.
+    split_thinking: bool = False
+
+
+def _prompt_inside_think(backend: Any, prompt_ids: list[int]) -> bool:
+    """Whether the prompt ends inside an open thinking block.
+
+    Qwen4's chat template ends with an unmatched `` think-open
+    token when ``enable_thinking=true`` and with an empty closed block
+    (open + close) when false, so token parity of the two think tags in the
+    prompt decides which phase generation starts in.
+    """
+    open_id = getattr(backend, "think_open_id", None)
+    close_id = getattr(backend, "think_close_id", None)
+    if open_id is None:
+        return False
+    depth = 0
+    for token in prompt_ids:
+        if token == open_id:
+            depth += 1
+        elif close_id is not None and token == close_id:
+            depth = max(0, depth - 1)
+    return depth > 0
+
+
+def _thinking_segments(
+    backend: Any,
+    generated_ids: list[int],
+    *,
+    prompt_in_think: bool,
+) -> list[tuple[str, str]]:
+    """Split the visible generated text into ordered (channel, text) segments.
+
+    Think tags are special tokens, so they decode to nothing; the segments
+    therefore cover exactly the same visible text as decoding all ids at once.
+    Segment boundaries are stable across tokens (the reasoning slice freezes
+    once the close tag appears), which the router's cursor relies on.
+    """
+    ids = list(generated_ids)
+    if not ids:
+        return []
+
+    open_id = getattr(backend, "think_open_id", None)
+    close_id = getattr(backend, "think_close_id", None)
+
+    if prompt_in_think:
+        reasoning_start = 0
+        prefix_ids: list[int] = []
+    elif open_id is not None and open_id in ids:
+        open_at = ids.index(open_id)
+        reasoning_start = open_at + 1
+        prefix_ids = ids[:open_at]
+    else:
+        # No thinking at all: everything is reply text.
+        return [("content", backend.decode(ids))]
+
+    close_at: int | None = None
+    if close_id is not None:
+        for index in range(reasoning_start, len(ids)):
+            if ids[index] == close_id:
+                close_at = index
+                break
+
+    if close_at is None:
+        reasoning_ids = ids[reasoning_start:]
+        content_ids: list[int] = []
+    else:
+        reasoning_ids = ids[reasoning_start:close_at]
+        content_ids = ids[close_at + 1 :]
+
+    segments: list[tuple[str, str]] = []
+    if prefix_ids:
+        segments.append(("content", backend.decode(prefix_ids)))
+    if reasoning_ids:
+        segments.append(("reasoning", backend.decode(reasoning_ids)))
+    if content_ids:
+        segments.append(("content", backend.decode(content_ids)))
+    return segments
 
 
 def clamp_max_tokens(
@@ -478,6 +557,8 @@ class Engine:
             else np.random.default_rng()
         )
         stop_buffer = StopTextBuffer(spec.stops)
+        router = ThinkingChannelRouter()
+        prompt_in_think = _prompt_inside_think(backend, prompt_ids)
         last_full_text = ""
         steered_prefill = False
         steered_decode_steps = 0
@@ -486,12 +567,30 @@ class Engine:
         cached_epoch: int | None = None
         cached_mx_deltas: dict[int, Any] = {}
 
-        def emit_delta(piece: str) -> None:
+        def emit_piece(piece: str) -> None:
             if not piece:
                 return
             emitted_parts.append(piece)
-            if emit is not None:
-                emit({"type": "delta", "text": piece})
+            if not spec.split_thinking:
+                if emit is not None:
+                    emit({"type": "delta", "text": piece})
+                return
+            segments = _thinking_segments(
+                backend, generated_ids, prompt_in_think=prompt_in_think
+            )
+            for channel, chunk in router.route(segments, piece):
+                if emit is not None:
+                    emit({"type": "delta", "text": chunk, "channel": channel})
+
+        def visible_text() -> str:
+            if not spec.split_thinking:
+                return backend.decode(generated_ids)
+            return "".join(
+                text
+                for _, text in _thinking_segments(
+                    backend, generated_ids, prompt_in_think=prompt_in_think
+                )
+            )
 
         def deltas_for(snapshot: Any) -> dict[int, Any]:
             nonlocal cached_epoch, cached_mx_deltas
@@ -548,15 +647,15 @@ class Engine:
                     generated_counts[token] += 1
                     state.record_token()
 
-                    last_full_text = backend.decode(generated_ids)
+                    last_full_text = visible_text()
                     piece, stop_found = stop_buffer.feed(last_full_text)
-                    emit_delta(piece)
+                    emit_piece(piece)
                     if stop_found:
                         finish_reason = "stop"
                         break
 
                     if len(generated_ids) >= spec.max_tokens:
-                        emit_delta(stop_buffer.flush(last_full_text))
+                        emit_piece(stop_buffer.flush(last_full_text))
                         finish_reason = "length"
                         break
 
@@ -573,12 +672,14 @@ class Engine:
                     decode_step += 1
 
                 # Release held-back stop-string suffix on EOS/cancel/length paths.
-                emit_delta(stop_buffer.flush(last_full_text))
+                emit_piece(stop_buffer.flush(last_full_text))
 
             result = {
                 "request_id": state.request_id,
                 "model": state.model,
                 "text": "".join(emitted_parts),
+                "reasoning": router.reasoning if spec.split_thinking else None,
+                "content": router.content if spec.split_thinking else None,
                 "finish_reason": finish_reason,
                 "prompt_tokens": len(prompt_ids),
                 "completion_tokens": len(generated_ids),

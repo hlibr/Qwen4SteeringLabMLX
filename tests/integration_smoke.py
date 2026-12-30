@@ -594,13 +594,47 @@ def main() -> int:
             "/v1/chat/completions",
             {
                 "model": model_id,
-                "messages": [{"role": "user", "content": "Hi"}],
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "What is 17*23? Answer with just the number.",
+                    }
+                ],
                 "temperature": 0,
-                "max_tokens": 1,
+                "max_tokens": 512,
                 "enable_thinking": True,
             },
         )
+        assert status == 200, (status, chat_thinking)
+        thinking_message = chat_thinking["choices"][0]["message"]
+        assert thinking_message.get("reasoning_content"), chat_thinking
+        assert thinking_message.get("content"), chat_thinking
+        think_tag = "<" + "think"
+        for channel in ("reasoning_content", "content"):
+            assert think_tag not in thinking_message[channel]
+            assert not thinking_message[channel].startswith("\n"), (
+                status,
+                thinking_message[channel][:12],
+            )
+        status, _, chat_plain = client.request(
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": model_id,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "What is 17*23? Answer with just the number.",
+                    }
+                ],
+                "temperature": 0,
+                "max_tokens": 24,
+                "enable_thinking": False,
+            },
+        )
         assert status == 200
+        assert "reasoning_content" not in chat_plain["choices"][0]["message"]
+        ok("enable_thinking splits reasoning_content from the reply")
         status, _, chat_err = client.request(
             "POST",
             "/v1/chat/completions",

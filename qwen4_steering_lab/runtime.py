@@ -159,6 +159,8 @@ class Qwen4Backend:
         )
 
         self.eos_token_ids = self._collect_eos_ids(config)
+        self.think_open_id = self._optional_token_id("<think>")
+        self.think_close_id = self._optional_token_id("<" + "/think>")
         self.generation_defaults = self._read_generation_defaults()
 
         self._deltas: dict[int, Any] = {}
@@ -365,6 +367,21 @@ class Qwen4Backend:
         if not isinstance(prompt, str):
             prompt = str(prompt)
         return list(self.tokenizer.encode(prompt, add_special_tokens=False))
+
+    def _optional_token_id(self, token: str) -> int | None:
+        try:
+            token_id = self.tokenizer.convert_tokens_to_ids(token)
+        except Exception:
+            return None
+        if isinstance(token_id, bool) or not isinstance(token_id, int):
+            return None
+        # convert_tokens_to_ids returns the unknown-token id when missing.
+        try:
+            if self.tokenizer.convert_ids_to_tokens(token_id) != token:
+                return None
+        except Exception:
+            return None
+        return int(token_id)
 
     def decode(self, ids: list[int]) -> str:
         try:
