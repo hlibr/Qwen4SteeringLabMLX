@@ -87,6 +87,16 @@ class Client:
                 parsed,
             )
 
+    def request_text(self, path: str, *, timeout: float = 30) -> tuple[int, str, str]:
+        req = urllib.request.Request(self.base + path, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as response:
+            content_type = response.headers.get("Content-Type", "")
+            return (
+                response.status,
+                content_type,
+                response.read().decode("utf-8", errors="replace"),
+            )
+
     def open_stream(
         self, path: str, payload: dict, *, timeout: float = 600
     ) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
@@ -169,6 +179,7 @@ def main() -> int:
     client = Client(base)
     tmpdir = tempfile.TemporaryDirectory(prefix="qwen4-steering-lab-")
     vectors_dir = Path(tmpdir.name) / "vectors"
+    settings_path = Path(tmpdir.name) / "settings.json"
     log_path = Path(tempfile.mkstemp(prefix="qwen4-steering-lab-", suffix=".log")[1])
     log_handle = log_path.open("w")
     proc = subprocess.Popen(
@@ -181,6 +192,8 @@ def main() -> int:
             str(MODEL),
             "--vectors-dir",
             str(vectors_dir),
+            "--settings-file",
+            str(settings_path),
             "--port",
             str(port),
             "--log-level",
@@ -229,6 +242,39 @@ def main() -> int:
         status, _, err = client.request("GET", "/v1/models/no-such-model")
         assert status == 404 and "error" in err
         ok("/v1/models endpoints")
+
+        # --- WebUI assets and config endpoints ---
+        status, content_type, ui_html = client.request_text("/")
+        assert status == 200 and "text/html" in content_type
+        assert "Qwen4SteeringLab" in ui_html and "Steering workspace" in ui_html
+        assert "Inference defaults" in ui_html
+        status, _, js_text = client.request_text("/static/app.js")
+        assert status == 200 and "sendPlaygroundRequest" in js_text
+        status, _, css_text = client.request_text("/static/styles.css")
+        assert status == 200 and "--accent" in css_text
+        status, _, api_info = client.request("GET", "/api/info")
+        assert status == 200 and api_info["ui"] == "/"
+        status, _, api_status = client.request("GET", "/api/status")
+        assert status == 200
+        assert api_status["status"] == "ok"
+        assert api_status["active_server"]["port"] == port
+        assert api_status["saved_server"]["port"] == port
+        assert api_status["model"]["model_id"] == model_id
+        assert api_status["model"]["path"] == str(MODEL.resolve())
+        assert api_status["max_tokens_limit"] == 16384
+        status, _, discovered = client.request("GET", "/api/models")
+        assert status == 200
+        assert any(
+            model["path"] == str(MODEL.resolve()) for model in discovered["models"]
+        )
+        assert discovered["current_path"] == str(MODEL.resolve())
+        status, _, settings_resp = client.request("GET", "/api/settings")
+        assert status == 200
+        assert settings_resp["settings"]["server"]["port"] == port
+        assert settings_resp["settings"]["steering"]["terms"] == []
+        assert settings_resp["max_tokens_limit"] == 16384
+        assert settings_path.is_file(), "settings should be persisted on disk"
+        ok("WebUI assets, /api/info, /api/status, /api/models, /api/settings")
 
         # --- vector extraction ---
         joy_pos = [
@@ -753,6 +799,154 @@ def main() -> int:
         status, _, missing = client.request("GET", "/v1/vectors/chatjoy")
         assert status == 404
         ok("requests listing and vector deletion")
+
+        # --- persisted inference/steering defaults ---
+        generation_values = {
+            "temperature": 0.2,
+            "top_p": 0.85,
+            "top_k": 15,
+            "min_p": 0.01,
+            "repetition_penalty": 1.05,
+            "presence_penalty": 0.1,
+            "frequency_penalty": 0.05,
+            "enable_thinking": False,
+            "max_tokens": 3,
+        }
+        steering_values = {
+            "terms": [{"vector": "joy", "scale": 2.5, "layers": None}],
+            "scope": "prefill+k",
+            "decode_tokens": 4,
+        }
+        status, _, patched = client.request(
+            "PATCH",
+            "/api/settings",
+            {"generation": generation_values, "steering": steering_values},
+        )
+        assert status == 200, (status, patched)
+        assert patched["settings"]["generation"] == generation_values
+        assert patched["settings"]["steering"] == steering_values
+        assert patched["restart_required"] == []
+        on_disk = json.loads(settings_path.read_text())
+        assert on_disk["generation"] == generation_values
+        assert on_disk["steering"] == steering_values
+
+        # Omitting max_tokens uses the saved default (3), not the old 512.
+        status, _, defaulted = client.request(
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": model_id,
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": "Write a detailed paragraph about a sunny garden.",
+                    }
+                ],
+            },
+        )
+        assert status == 200, (status, defaulted)
+        assert 0 < defaulted["usage"]["completion_tokens"] <= 3, defaulted
+        assert defaulted["choices"][0]["finish_reason"] == "length", defaulted
+
+        status, _, bad_settings = client.request(
+            "PATCH", "/api/settings", {"generation": {"top_p": 0}}
+        )
+        assert status == 400 and "error" in bad_settings
+        assert json.loads(settings_path.read_text())["generation"] == generation_values
+        status, _, status_after_settings = client.request("GET", "/api/status")
+        assert status == 200
+        assert status_after_settings["generation_defaults"] == generation_values
+        assert status_after_settings["vectors_count"] == 2
+        ok("persisted inference/steering defaults; omitted max_tokens honored")
+
+        # --- restart through the API with a new port and model id ---
+        old_boot = status_after_settings["boot_id"]
+        new_port = free_port()
+        while new_port == port:
+            new_port = free_port()
+        new_model_id = "qwen4-steering-lab-webui-smoke"
+        status, _, restarted_settings = client.request(
+            "PATCH",
+            "/api/settings",
+            {
+                "server": {"host": "127.0.0.1", "port": new_port},
+                "model": {"id": new_model_id},
+            },
+        )
+        assert status == 200, (status, restarted_settings)
+        assert {"server.port", "model.id"} <= set(
+            restarted_settings["restart_required"]
+        )
+        on_disk = json.loads(settings_path.read_text())
+        assert on_disk["server"]["port"] == new_port
+        assert on_disk["model"]["id"] == new_model_id
+
+        status, _, restart_resp = client.request("POST", "/api/server/restart")
+        assert status == 200 and restart_resp["restarting"] is True
+        assert restart_resp["boot_id"] == old_boot
+        assert restart_resp["target"] == {"host": "127.0.0.1", "port": new_port}
+
+        new_client = Client(f"http://127.0.0.1:{new_port}")
+        restart_started = time.time()
+        restarted_status = None
+        while time.time() - restart_started < 240:
+            if proc.poll() is not None:
+                raise RuntimeError(
+                    f"server exited during restart with {proc.returncode}\n"
+                    + log_path.read_text()[-5000:]
+                )
+            try:
+                st, _, candidate = new_client.request(
+                    "GET", "/api/status", timeout=2
+                )
+                if (
+                    st == 200
+                    and candidate.get("status") == "ok"
+                    and candidate.get("boot_id") != old_boot
+                ):
+                    restarted_status = candidate
+                    break
+            except Exception:
+                pass
+            time.sleep(1)
+        assert restarted_status is not None, "restarted server did not become ready"
+        assert restarted_status["model"]["model_id"] == new_model_id
+        assert restarted_status["active_server"] == {
+            "host": "127.0.0.1",
+            "port": new_port,
+        }
+        assert restarted_status["saved_server"] == {
+            "host": "127.0.0.1",
+            "port": new_port,
+        }
+        assert restarted_status["restart_required"] == []
+
+        status, _, persisted = new_client.request("GET", "/api/settings")
+        assert status == 200
+        assert persisted["settings"]["generation"] == generation_values
+        assert persisted["settings"]["steering"] == steering_values
+        assert persisted["settings"]["server"] == {
+            "host": "127.0.0.1",
+            "port": new_port,
+        }
+        assert persisted["settings"]["model"]["id"] == new_model_id
+        status, _, post_vectors = new_client.request("GET", "/v1/vectors")
+        assert status == 200
+        assert {item["name"] for item in post_vectors["vectors"]} == {
+            "joy",
+            "pain",
+        }
+        status, _, post_models = new_client.request("GET", "/v1/models")
+        assert status == 200 and post_models["data"][0]["id"] == new_model_id
+        status, _, post_health = new_client.request("GET", "/health")
+        assert status == 200
+        assert post_health["model"] == new_model_id
+        status, _, ui_after = new_client.request_text("/")
+        assert status == 200 and "Qwen4SteeringLab" in ui_after
+        ok(
+            f"restarted on port {new_port} with saved model id; "
+            "settings and vectors survived"
+        )
 
         print("\nALL INTEGRATION CHECKS PASSED", flush=True)
         return 0

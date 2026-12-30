@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
+import time
 from typing import Any
+import uuid
 from urllib.parse import quote
 import urllib.error
 import urllib.request
@@ -49,47 +52,168 @@ def _http_json(
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
-    from .runtime import ensure_omlx_runtime
+    from .runtime import REPO_ROOT, ensure_omlx_runtime
 
     ensure_omlx_runtime()
     import uvicorn
 
+    from .control import ServerControl
     from .engine import Engine
+    from .errors import APIError
     from .server import create_app
+    from .settings import SettingsManager, discover_qwen4_models
 
-    if args.max_tokens < 1 or args.max_tokens_limit < 1:
-        print("--max-tokens and --max-tokens-limit must be >= 1", file=sys.stderr)
+    if args.max_tokens_limit < 1:
+        print("--max-tokens-limit must be >= 1", file=sys.stderr)
         return 2
-    if args.max_tokens > args.max_tokens_limit:
-        print("--max-tokens must be <= --max-tokens-limit", file=sys.stderr)
+    if args.max_tokens is not None and not (
+        1 <= args.max_tokens <= args.max_tokens_limit
+    ):
+        print(
+            f"--max-tokens must satisfy 1 <= max_tokens <= {args.max_tokens_limit}",
+            file=sys.stderr,
+        )
         return 2
-    vectors_dir = Path(args.vectors_dir).expanduser()
+
+    settings_path = Path(args.settings_file).expanduser().resolve(strict=False)
+    try:
+        manager = SettingsManager(
+            settings_path, max_tokens_limit=args.max_tokens_limit
+        )
+    except Exception as exc:
+        print(f"[Qwen4SteeringLab] settings error: {exc}", file=sys.stderr)
+        return 2
+
+    raw = manager.current()
+    patch: dict[str, Any] = {}
+    server_patch: dict[str, Any] = {}
+    if args.host is not None:
+        server_patch["host"] = args.host
+    if args.port is not None:
+        server_patch["port"] = args.port
+    if server_patch:
+        patch["server"] = server_patch
+
+    model_patch: dict[str, Any] = {}
+    if args.model is not None:
+        model_patch["path"] = str(Path(args.model).expanduser())
+    if args.model_id is not None:
+        model_patch["id"] = args.model_id or None
+    effective_model_path = model_patch.get("path", raw["model"]["path"])
+    if not effective_model_path:
+        discovered = discover_qwen4_models(raw.get("model_dirs") or [])
+        if len(discovered) == 1:
+            model_patch["path"] = discovered[0]["path"]
+            print(
+                "[Qwen4SteeringLab] no model configured; selected discovered "
+                f"{discovered[0]['path']}",
+                flush=True,
+            )
+        elif not discovered:
+            print(
+                "No model configured and no compatible Qwen4 checkpoints were found "
+                "in model_dirs. Pass --model PATH or configure a model in the WebUI "
+                "settings.",
+                file=sys.stderr,
+            )
+            return 2
+        else:
+            print(
+                "No model configured and multiple compatible checkpoints were found; "
+                "pass --model PATH or choose one in the WebUI settings:",
+                file=sys.stderr,
+            )
+            for record in discovered:
+                print(f"  {record['path']}", file=sys.stderr)
+            return 2
+    if model_patch:
+        patch["model"] = model_patch
+    if args.vectors_dir is not None:
+        patch["vectors_dir"] = args.vectors_dir
+    if args.max_tokens is not None:
+        patch["generation"] = {"max_tokens": args.max_tokens}
+
+    try:
+        manager.update(patch)
+    except APIError as exc:
+        print(f"[Qwen4SteeringLab] settings error: {exc.message}", file=sys.stderr)
+        return 2
+
+    settings = manager.current()
+    manager.mark_active()
+    vectors_dir = Path(settings["vectors_dir"])
+    model_path = Path(settings["model"]["path"])
+    model_id = settings["model"]["id"] or model_path.name
+    host = settings["server"]["host"]
+    port = settings["server"]["port"]
+    started_at = time.time()
+    boot_id = uuid.uuid4().hex
     engine = Engine(
-        args.model,
+        model_path,
         vectors_dir,
-        model_id=args.model_id,
-        default_max_tokens=args.max_tokens,
+        model_id=model_id,
+        default_max_tokens=settings["generation"]["max_tokens"],
         max_tokens_limit=args.max_tokens_limit,
         verbose=True,
     )
+    control = ServerControl()
     try:
         engine.load()
-        app = create_app(engine)
+        app = create_app(
+            engine,
+            manager,
+            control=control,
+            boot_id=boot_id,
+            started_at=started_at,
+        )
+        display_host = (
+            "127.0.0.1" if host in ("0.0.0.0", "::", "[::]") else host
+        )
         print(
             f"[Qwen4SteeringLab] serving {engine.model_id} at "
-            f"http://{args.host}:{args.port} (vectors: {engine.vectors_dir})",
+            f"http://{host}:{port} "
+            f"(WebUI: http://{display_host}:{port}/, vectors: {engine.vectors_dir})",
             flush=True,
         )
-        uvicorn.run(
+        config = uvicorn.Config(
             app,
-            host=args.host,
-            port=args.port,
+            host=host,
+            port=port,
             log_level=args.log_level,
         )
-    except KeyboardInterrupt:
-        pass
+        server = uvicorn.Server(config)
+        control.attach_server(server)
+        try:
+            server.run()
+        except KeyboardInterrupt:
+            pass
     finally:
         engine.close()
+
+    if control.restart_requested:
+        print(
+            "[Qwen4SteeringLab] restarting server with saved settings...",
+            flush=True,
+        )
+        env = os.environ.copy()
+        current_path = env.get("PYTHONPATH", "")
+        entries = [p for p in current_path.split(os.pathsep) if p]
+        if str(REPO_ROOT) not in entries:
+            entries.insert(0, str(REPO_ROOT))
+        env["PYTHONPATH"] = os.pathsep.join(entries)
+        exec_args = [
+            sys.executable,
+            "-m",
+            "qwen4_steering_lab",
+            "serve",
+            "--settings-file",
+            str(settings_path),
+            "--max-tokens-limit",
+            str(args.max_tokens_limit),
+            "--log-level",
+            args.log_level,
+        ]
+        os.execve(sys.executable, exec_args, env)
     return 0
 
 
@@ -169,35 +293,55 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    serve = sub.add_parser("serve", help="load the model and serve the HTTP API")
+    serve = sub.add_parser(
+        "serve",
+        help="load the model and serve the API + WebUI (settings persist between launches)",
+    )
     serve.add_argument(
         "--model",
-        required=True,
-        help="local Qwen4 MLX checkpoint directory",
+        default=None,
+        help=(
+            "local Qwen4 MLX checkpoint directory; if omitted, uses the saved "
+            "settings (or auto-selects the only discovered compatible model)"
+        ),
     )
     serve.add_argument(
         "--vectors-dir",
-        default="~/.qwen4steeringlab/vectors",
-        help="directory for extracted vectors (default: ~/.qwen4steeringlab/vectors)",
+        default=None,
+        help="directory for extracted vectors (default: saved setting, initially ~/.qwen4steeringlab/vectors)",
     )
     serve.add_argument(
         "--model-id",
         default=None,
-        help="model id exposed by /v1/models (default: checkpoint directory name)",
+        help="model id exposed by /v1/models (default: saved setting or checkpoint directory name)",
     )
-    serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8000)
+    serve.add_argument(
+        "--host",
+        default=None,
+        help="host/interface to bind (default: saved setting, initially 127.0.0.1)",
+    )
+    serve.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="port to bind (default: saved setting, initially 8000)",
+    )
     serve.add_argument(
         "--max-tokens",
         type=int,
-        default=512,
-        help="default max_tokens when a request omits it (default: 512)",
+        default=None,
+        help="default max_tokens when a request omits it (default: saved setting, initially 512)",
     )
     serve.add_argument(
         "--max-tokens-limit",
         type=int,
         default=16384,
         help="hard upper bound accepted for max_tokens (default: 16384)",
+    )
+    serve.add_argument(
+        "--settings-file",
+        default="~/.qwen4steeringlab/settings.json",
+        help="persistent settings JSON (default: ~/.qwen4steeringlab/settings.json)",
     )
     serve.add_argument("--log-level", default="info")
     serve.set_defaults(func=_cmd_serve)

@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Qwen4SteeringLab</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%2339bdf5'/%3E%3Ctext x='32' y='42' font-family='Arial' font-size='28' font-weight='700' text-anchor='middle' fill='%2304131e'%3EQ4%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">Q4</div>
+      <div>
+        <h1>Qwen4SteeringLab</h1>
+        <p class="brand-sub">Local Qwen4 inference &middot; activation steering</p>
+      </div>
+    </div>
+    <div class="topbar-status">
+      <span id="conn-pill" class="pill pill-warn">Connecting&hellip;</span>
+      <span id="top-model" class="top-model">&mdash;</span>
+      <button id="refresh-button" class="btn btn-ghost btn-small" type="button">Refresh</button>
+      <button id="top-restart-button" class="btn btn-warn btn-small" type="button" hidden>Restart required</button>
+    </div>
+  </header>
+
+  <div id="offline-banner" class="banner banner-error" hidden>
+    <span id="offline-banner-text">The server is unreachable. Retrying&hellip;</span>
+  </div>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <section class="card" id="status-card">
+        <div class="card-head">
+          <h2>Server status</h2>
+          <span id="status-pill" class="pill pill-warn">Loading</span>
+        </div>
+        <dl class="stat-grid">
+          <div>
+            <dt>Model ID</dt>
+            <dd id="status-model-id">&mdash;</dd>
+          </div>
+          <div>
+            <dt>Uptime</dt>
+            <dd id="status-uptime">&mdash;</dd>
+          </div>
+          <div class="span-2">
+            <dt>Checkpoint path</dt>
+            <dd id="status-model-path" class="mono wrap">&mdash;</dd>
+          </div>
+          <div>
+            <dt>Architecture</dt>
+            <dd id="status-arch">&mdash;</dd>
+          </div>
+          <div>
+            <dt>Memory (peak RSS)</dt>
+            <dd id="status-memory">&mdash;</dd>
+          </div>
+          <div>
+            <dt>Active endpoint</dt>
+            <dd id="status-active-endpoint" class="mono">&mdash;</dd>
+          </div>
+          <div>
+            <dt>Saved endpoint</dt>
+            <dd id="status-saved-endpoint" class="mono">&mdash;</dd>
+          </div>
+          <div>
+            <dt>Active requests</dt>
+            <dd id="status-requests">&mdash;</dd>
+          </div>
+          <div>
+            <dt>Vectors</dt>
+            <dd id="status-vectors">&mdash;</dd>
+          </div>
+          <div class="span-2">
+            <dt>Vectors directory</dt>
+            <dd id="status-vectors-dir" class="mono wrap">&mdash;</dd>
+          </div>
+          <div>
+            <dt>Config hash</dt>
+            <dd id="status-hash" class="mono">&mdash;</dd>
+          </div>
+          <div>
+            <dt>PID / boot</dt>
+            <dd id="status-pid" class="mono">&mdash;</dd>
+          </div>
+        </dl>
+        <div id="restart-note" class="notice notice-warn" hidden></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Model &amp; endpoint</h2>
+        </div>
+        <form id="server-form" novalidate>
+          <div class="field">
+            <label for="model-select">Discovered model</label>
+            <select id="model-select"></select>
+          </div>
+          <div class="field">
+            <label for="model-path">Model path</label>
+            <input id="model-path" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="~/path/to/Qwen4-checkpoint">
+          </div>
+          <p id="model-path-hint" class="hint">Choose a Qwen4 MLX checkpoint directory.</p>
+          <div class="field">
+            <label for="model-id">Model ID <span class="hint-inline">(optional API alias)</span></label>
+            <input id="model-id" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="Defaults to checkpoint directory name">
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="server-host">Host / interface</label>
+              <input id="server-host" type="text" autocomplete="off" spellcheck="false"
+                     placeholder="127.0.0.1">
+            </div>
+            <div class="field field-narrow">
+              <label for="server-port">Port</label>
+              <input id="server-port" type="number" min="1" max="65535" step="1">
+            </div>
+          </div>
+          <p class="hint">Model switches, host/port changes, and vector directory changes apply after a server restart.</p>
+          <div class="button-row">
+            <button id="save-server-button" class="btn btn-secondary" type="button">Save</button>
+            <button id="save-restart-button" class="btn btn-primary" type="button">Save &amp; restart</button>
+            <span id="server-form-status" class="save-status">Saved</span>
+          </div>
+          <details class="advanced">
+            <summary>Model search roots</summary>
+            <label for="model-roots" class="sr-only">Model search roots</label>
+            <textarea id="model-roots" rows="3" spellcheck="false" placeholder="One directory per line"></textarea>
+            <p class="hint">Directories scanned for compatible Qwen4 checkpoints. One per line.</p>
+            <button id="save-roots-button" class="btn btn-secondary btn-small" type="button">Save roots &amp; rescan</button>
+          </details>
+        </form>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Inference defaults</h2>
+        </div>
+        <p class="hint">Used when a request omits a generation field. Changes are saved to disk and apply immediately to new requests.</p>
+        <form id="generation-form" novalidate>
+          <div class="field-grid">
+            <div class="field">
+              <label for="gen-temperature">Temperature <code>temperature</code></label>
+              <input id="gen-temperature" type="number" min="0" step="0.01">
+            </div>
+            <div class="field">
+              <label for="gen-top-p">Top P <code>top_p</code></label>
+              <input id="gen-top-p" type="number" min="0.0001" max="1" step="0.01">
+            </div>
+            <div class="field">
+              <label for="gen-top-k">Top K <code>top_k</code></label>
+              <input id="gen-top-k" type="number" min="0" step="1">
+            </div>
+            <div class="field">
+              <label for="gen-min-p">Min P <code>min_p</code></label>
+              <input id="gen-min-p" type="number" min="0" max="1" step="0.01">
+            </div>
+            <div class="field">
+              <label for="gen-repetition-penalty">Repetition penalty <code>rep_p</code></label>
+              <input id="gen-repetition-penalty" type="number" min="0.01" step="0.01">
+            </div>
+            <div class="field">
+              <label for="gen-presence-penalty">Presence penalty <code>pres_p</code></label>
+              <input id="gen-presence-penalty" type="number" step="0.05">
+            </div>
+            <div class="field">
+              <label for="gen-frequency-penalty">Frequency penalty <code>freq_p</code></label>
+              <input id="gen-frequency-penalty" type="number" step="0.05">
+            </div>
+            <div class="field">
+              <label for="gen-max-tokens">Max tokens <code>max_tokens</code></label>
+              <input id="gen-max-tokens" type="number" min="1" step="1">
+            </div>
+          </div>
+          <label class="checkbox-row">
+            <input id="gen-enable-thinking" type="checkbox">
+            <span>Enable thinking <code>enable_thinking</code></span>
+          </label>
+          <p class="hint">Temperature 0 is greedy; <code>top_k = 0</code> disables top-K filtering.</p>
+          <div class="button-row">
+            <button id="save-generation-button" class="btn btn-primary" type="submit">Save defaults</button>
+            <button id="reset-generation-button" class="btn btn-ghost" type="button">Reset</button>
+            <span id="generation-status" class="save-status">Saved</span>
+          </div>
+        </form>
+      </section>
+    </aside>
+
+    <div class="main-column">
+      <div class="workspace-grid">
+        <section class="card">
+          <div class="card-head">
+            <h2>Steering workspace</h2>
+            <span id="steering-summary" class="pill">Baseline</span>
+          </div>
+          <p class="hint">Inject vectors into new WebUI requests. De-inject a vector to turn it off, edit its intensity, or push changes live into an active stream.</p>
+          <div class="field-row steering-global-row">
+            <div class="field">
+              <label for="steering-scope">Scope</label>
+              <select id="steering-scope">
+                <option value="all">all &mdash; prefill + every decode step</option>
+                <option value="prefill">prefill &mdash; prompt only</option>
+                <option value="prefill+k">prefill+k &mdash; prompt + first k decodes</option>
+              </select>
+            </div>
+            <div class="field field-narrow" id="steering-k-field">
+              <label for="steering-k">Decode tokens (k)</label>
+              <input id="steering-k" type="number" min="1" max="4096" step="1">
+            </div>
+            <div class="field field-grow">
+              <label for="add-vector-select">Add vector term</label>
+              <div class="inline-controls">
+                <select id="add-vector-select"></select>
+                <button id="add-term-button" class="btn btn-secondary" type="button">Add</button>
+              </div>
+            </div>
+          </div>
+          <div id="steering-terms" class="term-list"></div>
+          <div class="button-row">
+            <button id="deinject-all-button" class="btn btn-danger-ghost" type="button">De-inject all</button>
+            <span id="steering-save-status" class="save-status">Saved</span>
+          </div>
+
+          <div class="live-panel">
+            <div class="live-head">
+              <h3>Live steering (in-flight)</h3>
+              <label class="checkbox-row checkbox-compact">
+                <input id="live-auto-apply" type="checkbox" checked>
+                <span>Auto-apply edits</span>
+              </label>
+            </div>
+            <div class="field-row">
+              <div class="field field-grow">
+                <label for="live-target-select">Active request</label>
+                <select id="live-target-select">
+                  <option value="">New requests only</option>
+                </select>
+              </div>
+              <div class="field field-button">
+                <button id="apply-live-button" class="btn btn-secondary" type="button" disabled>Apply now</button>
+              </div>
+            </div>
+            <p id="live-steering-status" class="hint">No active request selected.</p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>Playground</h2>
+            <span id="playground-defaults-pill" class="pill pill-muted">Defaults</span>
+          </div>
+          <div class="segmented" id="playground-mode-group" role="group" aria-label="Request mode">
+            <button class="seg-btn is-active" type="button" data-mode="chat" aria-pressed="true">Chat</button>
+            <button class="seg-btn" type="button" data-mode="completion" aria-pressed="false">Raw completion</button>
+          </div>
+          <div class="field" id="playground-system-field">
+            <label for="playground-system">System message <span class="hint-inline">(optional)</span></label>
+            <input id="playground-system" type="text" autocomplete="off" placeholder="Optional system instructions">
+          </div>
+          <div class="field">
+            <label for="playground-prompt" id="playground-prompt-label">User message</label>
+            <textarea id="playground-prompt" rows="4" placeholder="Ask the local model something&hellip;"></textarea>
+          </div>
+          <div class="playground-controls">
+            <label class="checkbox-row checkbox-compact">
+              <input id="playground-stream" type="checkbox" checked>
+              <span>Stream response</span>
+            </label>
+            <span id="playground-steering-info" class="hint"></span>
+          </div>
+          <p id="playground-defaults-line" class="hint"></p>
+          <div class="button-row">
+            <button id="send-button" class="btn btn-primary" type="button">Send request</button>
+            <button id="stop-button" class="btn btn-danger" type="button" hidden>Stop</button>
+            <span id="playground-request-meta" class="mono request-meta"></span>
+          </div>
+          <div class="output-wrap">
+            <pre id="playground-output" class="output">Output will appear here.</pre>
+            <div class="output-footer">
+              <span id="playground-finish"></span>
+              <span id="playground-usage"></span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Steering vectors</h2>
+          <span id="vectors-count" class="pill pill-muted">0 vectors</span>
+        </div>
+        <div class="vectors-layout">
+          <form id="vector-form" class="vector-create" novalidate>
+            <h3>Create vector</h3>
+            <p class="hint">The server extracts a per-layer mean difference from positive vs. negative sentences and stores it under the loaded model fingerprint.</p>
+            <div class="field">
+              <label for="vector-name">Name</label>
+              <input id="vector-name" type="text" autocomplete="off" spellcheck="false"
+                     placeholder="e.g. joy (letters, digits, . _ -)">
+            </div>
+            <div class="field">
+              <label for="vector-positive">Positive sentences <span class="hint-inline">(one per line)</span></label>
+              <textarea id="vector-positive" rows="4" placeholder="I feel wonderful and full of joy.&#10;Pure delight fills me completely."></textarea>
+            </div>
+            <div class="field">
+              <label for="vector-negative">Negative / neutral sentences <span class="hint-inline">(one per line)</span></label>
+              <textarea id="vector-negative" rows="4" placeholder="I am reading a book in the garden.&#10;The door to the room is closed."></textarea>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="vector-format">Format</label>
+                <select id="vector-format">
+                  <option value="raw">raw &mdash; tokenizer only</option>
+                  <option value="chat">chat &mdash; chat template</option>
+                </select>
+              </div>
+              <div class="field field-checkbox">
+                <label class="checkbox-row">
+                  <input id="vector-overwrite" type="checkbox">
+                  <span>Overwrite existing name</span>
+                </label>
+              </div>
+            </div>
+            <div id="vector-chat-options" hidden>
+              <div class="field">
+                <label for="vector-system">System message <span class="hint-inline">(optional, chat only)</span></label>
+                <input id="vector-system" type="text" autocomplete="off" placeholder="Optional system instructions">
+              </div>
+              <label class="checkbox-row">
+                <input id="vector-thinking" type="checkbox">
+                <span>Enable thinking for extraction</span>
+              </label>
+            </div>
+            <div class="button-row">
+              <button id="create-vector-button" class="btn btn-primary" type="submit">Create vector</button>
+              <span id="vector-create-status" class="save-status"></span>
+            </div>
+            <p id="vector-busy-note" class="notice notice-info" hidden>Extracting activations on the model thread. This can take a while.</p>
+          </form>
+
+          <div class="vector-library">
+            <div class="vector-list-head">
+              <h3>Library</h3>
+              <span class="hint">Inject a vector to attach it to new requests; de-inject to turn it off.</span>
+            </div>
+            <div id="vector-list" class="vector-list">
+              <p class="empty-state">Loading vectors&hellip;</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Requests</h2>
+          <span id="requests-summary" class="pill pill-muted">0 active</span>
+        </div>
+        <div class="requests-grid">
+          <div>
+            <h3>Active</h3>
+            <div id="active-requests" class="request-list">
+              <p class="empty-state">No active requests.</p>
+            </div>
+          </div>
+          <div>
+            <h3>Recent</h3>
+            <div id="recent-requests" class="request-list">
+              <p class="empty-state">No completed requests yet.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <h2 id="modal-title">Vector details</h2>
+        <button id="modal-close" class="icon-btn" type="button" aria-label="Close details">&times;</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <div id="restart-overlay" class="restart-overlay" hidden>
+    <div class="restart-box">
+      <div id="restart-spinner" class="spinner" aria-hidden="true"></div>
+      <h2 id="restart-title">Restarting server&hellip;</h2>
+      <p id="restart-message">Saving settings and waiting for the new server to load the model.</p>
+      <p id="restart-target" class="mono restart-target"></p>
+      <a id="restart-link" class="btn btn-secondary" href="#" hidden>Open server</a>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+</body>
+</html>

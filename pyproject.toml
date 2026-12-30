@@ -16,3 +16,6 @@ qwen4-steering-lab = "qwen4_steering_lab.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["qwen4_steering_lab*"]
+
+[tool.setuptools.package-data]
+qwen4_steering_lab = ["webui/*.html", "webui/*.css", "webui/*.js"]

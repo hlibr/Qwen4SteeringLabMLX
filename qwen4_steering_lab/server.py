@@ -6,6 +6,9 @@ import asyncio
 from contextlib import asynccontextmanager
 import json
 import logging
+import os
+from pathlib import Path
+import resource
 import time
 from typing import Any
 import uuid
@@ -13,11 +16,15 @@ import uuid
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
+from . import __version__
+from .control import ServerControl
 from .errors import APIError
 from .engine import Engine, GenerationSpec, RequestState
 from .sampling import parse_sampling_params
+from .settings import SettingsManager, discover_qwen4_models
 from .steering import SteeringState
 from .vectors import validate_vector_name
 
@@ -25,6 +32,7 @@ logger = logging.getLogger("qwen4_steering_lab")
 
 MAX_STOP_SEQUENCES = 16
 MAX_STOP_STRING_LENGTH = 256
+WEBUI_DIR = Path(__file__).resolve().parent / "webui"
 
 
 async def _read_json_object(request: Request) -> dict[str, Any]:
@@ -67,12 +75,14 @@ def _parse_model(payload: dict[str, Any], engine: Engine) -> str:
     return engine.model_id
 
 
-def _parse_max_tokens(payload: dict[str, Any], engine: Engine) -> int:
+def _parse_max_tokens(
+    payload: dict[str, Any], engine: Engine, settings: dict[str, Any]
+) -> int:
     value = payload.get("max_completion_tokens")
     if value is None:
         value = payload.get("max_tokens")
     if value is None:
-        return engine.default_max_tokens
+        return int(settings["generation"]["max_tokens"])
     if isinstance(value, bool) or not isinstance(value, int):
         raise APIError("max_tokens must be an integer", 400, param="max_tokens")
     if value < 1:
@@ -144,9 +154,13 @@ def _parse_n(payload: dict[str, Any]) -> None:
         raise APIError("only n=1 is supported", 400, param="n")
 
 
-def _parse_sampling(payload: dict[str, Any], engine: Engine):
+def _parse_sampling(
+    payload: dict[str, Any], engine: Engine, settings: dict[str, Any]
+):
     try:
-        return parse_sampling_params(payload, engine.generation_defaults)
+        defaults = dict(engine.generation_defaults)
+        defaults.update(settings["generation"])
+        return parse_sampling_params(payload, defaults)
     except ValueError as exc:
         raise APIError(str(exc), 400) from exc
 
@@ -227,9 +241,15 @@ def _normalize_messages(raw: Any) -> list[dict[str, str]]:
     return messages
 
 
-def _parse_chat_prompt(payload: dict[str, Any], engine: Engine) -> list[int]:
+def _parse_chat_prompt(
+    payload: dict[str, Any], engine: Engine, settings: dict[str, Any]
+) -> list[int]:
     messages = _normalize_messages(payload.get("messages"))
-    enable_thinking = _require_bool(payload, "enable_thinking", False)
+    enable_thinking = _require_bool(
+        payload,
+        "enable_thinking",
+        bool(settings["generation"]["enable_thinking"]),
+    )
     ids = engine.encode_chat(messages, enable_thinking=enable_thinking)
     if not ids:
         raise APIError("prompt tokenized to an empty prompt", 400, param="messages")
@@ -514,7 +534,14 @@ def _submit_generation(
         ) from exc
 
 
-def create_app(engine: Engine) -> FastAPI:
+def create_app(
+    engine: Engine,
+    settings_manager: SettingsManager,
+    *,
+    control: ServerControl | None = None,
+    boot_id: str | None = None,
+    started_at: float | None = None,
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         try:
@@ -522,18 +549,22 @@ def create_app(engine: Engine) -> FastAPI:
         finally:
             engine.close()
 
+    boot = boot_id or uuid.uuid4().hex
+    start_time = float(started_at if started_at is not None else time.time())
     app = FastAPI(
         title="Qwen4SteeringLab",
-        version="0.1.0",
+        version=__version__,
         lifespan=lifespan,
     )
     app.state.engine = engine
+    app.state.settings = settings_manager
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-Request-Id"],
     )
 
     @app.exception_handler(APIError)
@@ -559,26 +590,168 @@ def create_app(engine: Engine) -> FastAPI:
             ).to_dict(),
         )
 
-    @app.get("/")
-    async def root():
+    @app.get("/", include_in_schema=False)
+    @app.get("/ui", include_in_schema=False)
+    async def webui():
+        index = WEBUI_DIR / "index.html"
+        if not index.is_file():
+            raise APIError("WebUI files are missing", 500, type_="server_error")
+        return FileResponse(index)
+
+    app.mount("/static", StaticFiles(directory=str(WEBUI_DIR)), name="static")
+
+    @app.get("/api/info")
+    async def api_info():
         return {
             "name": "Qwen4SteeringLab",
+            "version": __version__,
             "model": engine.model_id,
             "docs": "/docs",
             "health": "/health",
+            "ui": "/",
             "vectors": "/v1/vectors",
             "models": "/v1/models",
         }
+
+    def _request_summary(data: dict[str, Any]) -> dict[str, Any]:
+        keys = (
+            "request_id",
+            "endpoint",
+            "model",
+            "status",
+            "created_at",
+            "elapsed_seconds",
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "finish_reason",
+            "error",
+            "steering",
+            "steering_scope",
+            "steering_epoch",
+            "steering_applied",
+        )
+        return {key: data.get(key) for key in keys}
 
     @app.get("/health")
     @app.get("/healthz")
     async def health():
         info = engine.model_info()
+        settings = settings_manager.current()
+        info["default_max_tokens"] = settings["generation"]["max_tokens"]
+        info["generation_defaults"] = settings["generation"]
         return {
             "status": "ok",
             "model": engine.model_id,
             "active_requests": len(engine.registry.active_dicts()),
             "model_info": info,
+        }
+
+    @app.get("/api/status")
+    async def api_status():
+        settings = settings_manager.current()
+        active = settings_manager.active()
+        info = engine.model_info()
+        info["default_max_tokens"] = settings["generation"]["max_tokens"]
+        info["generation_defaults"] = settings["generation"]
+        active_requests = [
+            _request_summary(item) for item in engine.registry.active_dicts()
+        ]
+        recent_requests = [
+            _request_summary(item) for item in engine.registry.recent_dicts()[:10]
+        ]
+        active_server = active["server"]
+        rss_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        # On macOS ru_maxrss is bytes; on Linux it is KiB.
+        rss_mb = (
+            round(rss_bytes / (1024 * 1024), 1)
+            if os.uname().sysname == "Darwin"
+            else round(rss_bytes / 1024, 1)
+        )
+        return {
+            "status": "ok",
+            "name": "Qwen4SteeringLab",
+            "version": __version__,
+            "boot_id": boot,
+            "pid": os.getpid(),
+            "started_at": start_time,
+            "uptime_seconds": max(0.0, time.time() - start_time),
+            "active_server": {
+                "host": active_server["host"],
+                "port": active_server["port"],
+            },
+            "saved_server": settings["server"],
+            "model": info,
+            "generation_defaults": settings["generation"],
+            "max_tokens_limit": engine.max_tokens_limit,
+            "vectors_count": len(engine.store.list_manifests()),
+            "vectors_dir": engine.store.directory.as_posix(),
+            "active_requests": active_requests,
+            "recent_requests": recent_requests,
+            "restart_required": settings_manager.restart_required(),
+            "memory_max_rss_mb": rss_mb,
+        }
+
+    @app.get("/api/settings")
+    async def get_settings():
+        return {
+            "settings": settings_manager.current(),
+            "active": settings_manager.active(),
+            "restart_required": settings_manager.restart_required(),
+            "max_tokens_limit": engine.max_tokens_limit,
+        }
+
+    @app.patch("/api/settings")
+    async def patch_settings(request: Request):
+        payload = await _read_json_object(request)
+        settings_manager.update(payload)
+        return {
+            "settings": settings_manager.current(),
+            "active": settings_manager.active(),
+            "restart_required": settings_manager.restart_required(),
+            "max_tokens_limit": engine.max_tokens_limit,
+        }
+
+    @app.get("/api/models")
+    async def api_models():
+        settings = settings_manager.current()
+        current_path = settings["model"]["path"]
+        models = discover_qwen4_models(
+            settings["model_dirs"], extra_paths=[current_path]
+        )
+        return {
+            "models": models,
+            "roots": settings["model_dirs"],
+            "current_path": current_path,
+            "supported_model_types": ["qwen4_exp", "qwen4_moe"],
+        }
+
+    @app.post("/api/server/restart")
+    async def api_restart():
+        if control is None:
+            raise APIError(
+                "server restart control is unavailable",
+                503,
+                type_="server_error",
+                code="restart_unavailable",
+            )
+        # Validate that the saved settings are still usable before restarting.
+        settings_manager.validate_current()
+        settings = settings_manager.current()
+        if not control.request_restart("webui"):
+            raise APIError(
+                "server restart control is unavailable",
+                503,
+                type_="server_error",
+                code="restart_unavailable",
+            )
+        return {
+            "restarting": True,
+            "boot_id": boot,
+            "target": {
+                "host": settings["server"]["host"],
+                "port": settings["server"]["port"],
+            },
         }
 
     def _model_object() -> dict[str, Any]:
@@ -766,11 +939,12 @@ def create_app(engine: Engine) -> FastAPI:
     @app.post("/v1/chat/completions")
     async def chat_completions(request: Request, response: Response):
         payload = await _read_json_object(request)
+        settings = settings_manager.current()
         model = _parse_model(payload, engine)
-        prompt_ids = _parse_chat_prompt(payload, engine)
+        prompt_ids = _parse_chat_prompt(payload, engine, settings)
         _parse_n(payload)
-        max_tokens = _parse_max_tokens(payload, engine)
-        sampling = _parse_sampling(payload, engine)
+        max_tokens = _parse_max_tokens(payload, engine, settings)
+        sampling = _parse_sampling(payload, engine, settings)
         stops = _parse_stop(payload)
         stream, include_usage = _parse_stream(payload)
         steering = _parse_steering(payload, engine)
@@ -823,11 +997,12 @@ def create_app(engine: Engine) -> FastAPI:
     @app.post("/v1/completions")
     async def completions(request: Request, response: Response):
         payload = await _read_json_object(request)
+        settings = settings_manager.current()
         model = _parse_model(payload, engine)
         prompt_ids = _parse_completion_prompt(payload, engine)
         _parse_n(payload)
-        max_tokens = _parse_max_tokens(payload, engine)
-        sampling = _parse_sampling(payload, engine)
+        max_tokens = _parse_max_tokens(payload, engine, settings)
+        sampling = _parse_sampling(payload, engine, settings)
         stops = _parse_stop(payload)
         stream, include_usage = _parse_stream(payload)
         steering = _parse_steering(payload, engine)

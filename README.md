@@ -1,12 +1,13 @@
 # Qwen4SteeringLab
 
 A local OpenAI-compatible inference server for Qwen4 MLX checkpoints with named,
-user-defined steering vectors, multi-vector combination, and live steering edits
-during a streaming generation.
+user-defined steering vectors, multi-vector combination, live steering edits
+during a streaming generation, and a built-in WebUI with persistent settings.
 
 It is a standalone prototype built around the same Qwen4 runtime that oMLX uses:
 the model runs in-process with `mlx-vlm` using oMLX's bundled Python/patches, and
-the server exposes `/v1/chat/completions` and `/v1/completions`.
+the server exposes `/v1/chat/completions` and `/v1/completions` plus a browser UI
+at `http://127.0.0.1:8000/`.
 
 > Tested on macOS Apple Silicon with the local Qwen4 35B MLX checkpoint
 > `Qwen4-35B-A3B-Uncensored-oQ4e-mtp` (40 layers, hidden width 2048, 30
@@ -16,27 +17,43 @@ the server exposes `/v1/chat/completions` and `/v1/completions`.
 
 ## What works
 
+- **Built-in WebUI**: server status, model discovery/selection, host/port
+  configuration, inference defaults, vector creation/viewing, steering
+  injection/de-injection and intensity editing, a streaming chat/completion
+  playground, and live in-flight steering controls. No external frontend
+  dependencies or CDN access are needed.
+- **Persistent settings**: server host/port, selected model, inference
+  defaults, model search roots, vectors directory, and the steering workspace
+  are written atomically to `~/.qwen4steeringlab/settings.json` and reloaded on
+  the next launch. Changing the model or endpoint in the WebUI saves the
+  setting and offers **Save & restart**, which cleanly re-execs the server,
+  reloads the model, and waits for the new endpoint in the browser.
 - **Normal local inference API**: chat completions and completions, streaming
   SSE and non-streaming, Qwen4 chat template, sampling (temperature, top-p,
   top-k, min-p, repetition/presence/frequency penalties, seed), stop sequences,
-  max tokens, usage reporting, `enable_thinking`.
+  max tokens, usage reporting, `enable_thinking`. Requests that omit a
+  generation field use the persisted inference defaults.
 - **Create your own vectors from sentences**: POST positive and negative
-  sentences; the server captures the last-token attention-branch activation at
-  every layer, computes the per-layer mean difference, and stores a normalized
-  vector. Vectors are persisted as `<name>.npz` + `<name>.json`.
+  sentences (or use the WebUI); the server captures the last-token
+  attention-branch activation at every layer, computes the per-layer mean
+  difference, and stores a normalized vector. Vectors are persisted as
+  `<name>.npz` + `<name>.json`.
 - **Per-request steering**: include a list of `{vector, scale, layers?}` terms
   in a request. Terms are summed per layer:
-  `delta[layer] = sum(scale * vector[vector][layer])`.
+  `delta[layer] = sum(scale * vector[vector][layer])`. In the WebUI, inject or
+  de-inject vectors, edit each term's intensity and optional layer mask, and
+  choose the steering scope.
 - **Combine several vectors**: multiple terms add linearly; positive and
   negative scales work; scale `0` is a no-op; opposite equal terms cancel.
   Optionally target specific layers per term (`layers: [20, 21]`).
 - **Turn on/off/change intensity in flight**: while a streaming request is
   running, `PATCH /v1/requests/{request_id}/steering` replaces its steering
   config; the change takes effect on the next decode forward without reloading
-  the model or restarting the request.
+  the model or restarting the request. The WebUI can target an active request
+  and apply steering edits live automatically (or via **Apply now**).
 - **Inspect active and recent requests**: `GET /v1/requests` and
-  `GET /v1/requests/{id}` show current steering, applied steering steps/epochs,
-  timing, usage, and status.
+  `GET /v1/requests/{id}` (and the WebUI Requests panel) show current steering,
+  applied steering steps/epochs, timing, usage, and status.
 
 ---
 
@@ -71,20 +88,116 @@ python3 -m qwen4_steering_lab serve --model "$MODEL"
 
 The process re-execs into oMLX's Python, loads the checkpoint (~16–30 s on a
 64 GB Mac; no separate oMLX server is needed), and listens on
-`http://127.0.0.1:8000`. The model id defaults to the checkpoint directory name
+`http://127.0.0.1:8000`. Open the **WebUI** at `http://127.0.0.1:8000/`.
+
+On first launch, `serve` saves the selected model, host, port, vectors
+directory, inference defaults, and steering defaults to
+`~/.qwen4steeringlab/settings.json`. If `--model` is omitted on later launches,
+the saved model is used (or, if none is saved yet and exactly one compatible
+Qwen4 checkpoint is discovered under `model_dirs`, that model is selected
+automatically). The model id defaults to the checkpoint directory name
 (`Qwen4-35B-A3B-Uncensored-oQ4e-mtp`); override with `--model-id`. Vectors are
 stored in `~/.qwen4steeringlab/vectors` by default; override with
 `--vectors-dir`.
 
-Useful options: `--host`, `--port`, `--max-tokens` (default `512` when a request
-omits it), `--max-tokens-limit` (default `16384`), `--log-level`.
+```bash
+# Subsequent launches reuse all saved settings:
+python3 -m qwen4_steering_lab serve
+```
+
+Useful options: `--host`, `--port`, `--model`, `--model-id`, `--vectors-dir`,
+`--max-tokens` (default `512` when a request omits it), `--max-tokens-limit`
+(default `16384`, hard upper bound), `--settings-file` (default
+`~/.qwen4steeringlab/settings.json`), `--log-level`. **Options passed on the
+command line update the saved settings**, so launching once with `--port 8123`
+sets that as the persisted default. Use `--settings-file` to run an isolated
+instance (as the integration smoke test does).
 
 Check it:
 
 ```bash
 curl -s http://127.0.0.1:8000/health | python3 -m json.tool
 curl -s http://127.0.0.1:8000/v1/models | python3 -m json.tool
+curl -s http://127.0.0.1:8000/api/status | python3 -m json.tool
 ```
+
+### Using the WebUI
+
+Open `http://127.0.0.1:8000/` while the server is running. The page polls the
+server every couple of seconds and updates status, active/recent requests, and
+live steering feedback.
+
+- **Server status**: model id/path/fingerprint shape, branch layout, peak RSS,
+  uptime, PID/boot id, active vs. saved endpoint, active requests, vector count
+  and directory, and a banner when saved settings require a restart.
+- **Model & endpoint**: pick a discovered compatible Qwen4 checkpoint from the
+  dropdown or type a custom path, optionally set the API model id, and edit
+  host/interface and port. **Save** writes `settings.json`; **Save & restart**
+  also asks the server to shut down cleanly and re-exec with the saved settings.
+  The browser waits for the new endpoint (including a changed port) and
+  reconnects automatically once the model has loaded. Model search roots can be
+  edited under **Model search roots** and rescanned without a restart.
+- **Inference defaults**: edit `temperature`, `top_p`, `top_k`, `min_p`,
+  `repetition_penalty` (`rep_p`), `presence_penalty` (`pres_p`),
+  `frequency_penalty` (`freq_p`), `enable_thinking`, and `max_tokens`. **Save
+  defaults** persists them and they apply immediately to new requests that omit
+  those fields; they also persist across restarts. Fresh settings start at
+  `temperature=1.0`, `top_p=0.95`, `top_k=20`, zero `min_p`/penalties,
+  `enable_thinking=false`, and `max_tokens=min(512, max_tokens_limit)`
+  (matching the target checkpoint's `generation_config.json`).
+- **Steering workspace**: inject vectors from the library or via **Add vector
+  term**, edit each term's intensity (`scale`, up to ±100) and optional layer
+  mask, de-inject individual terms or **De-inject all**, and choose scope
+  (`all`, `prefill`, `prefill+k` with `k`). The workspace starts baseline
+  (steering off); the configuration is saved as WebUI defaults. For a new
+  playground request the current workspace steering is attached explicitly;
+  API requests that omit `steering` remain baseline. While a streaming request
+  is running, it can be selected as the **live target**: edits apply on the next
+  decode forward, either automatically (debounced) or via **Apply now**. Edits
+  to a finished request are rejected with `409`.
+- **Steering vectors**: create a named vector from positive and negative/neutral
+  sentences (raw or chat template, optional system message and thinking),
+  inspect its manifest (source sentences, model fingerprint, layer stats,
+  split-half cosine), inject/de-inject, and delete it. Vectors from a different
+  model config are marked incompatible and cannot be injected.
+- **Playground and requests**: send a chat message (optional system message) or
+  a raw completion with streaming enabled/disabled. The playground omits
+  generation fields so the saved inference defaults apply, and attaches the
+  steering workspace. The Requests panel lists active/recent requests with
+  steering/epoch/applied-step summaries and lets you choose the live target.
+
+The WebUI has no authentication. Keep the default `127.0.0.1` bind unless you
+add your own network protections; settings and restart endpoints are local
+administration surfaces.
+
+### Persistent settings file
+
+`~/.qwen4steeringlab/settings.json` is written atomically (temporary file +
+rename) and contains:
+
+```json
+{
+  "version": 1,
+  "server": {"host": "127.0.0.1", "port": 8000},
+  "model": {"path": "/abs/path/to/checkpoint", "id": null},
+  "vectors_dir": "/Users/you/.qwen4steeringlab/vectors",
+  "model_dirs": ["/Users/you/.lmstudio/models"],
+  "generation": {
+    "temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
+    "repetition_penalty": 1.0, "presence_penalty": 0.0,
+    "frequency_penalty": 0.0, "enable_thinking": false, "max_tokens": 512
+  },
+  "steering": {
+    "terms": [], "scope": "all", "decode_tokens": 32
+  }
+}
+```
+
+`generation`, `steering`, and model search roots apply live; `server.host`,
+`server.port`, `model.path`, `model.id`, and `vectors_dir` require a restart.
+The file is validated on startup and on every update; invalid edits are
+rejected with `400` without changing the saved file. Delete the file to return
+to defaults (you will need `--model` again on the next launch).
 
 ### 2. Extract vectors from your own sentences
 
@@ -317,18 +430,18 @@ are queued/serialized on the single model thread; see limitations).
 - Chat: `model` (defaults to the served model; accepts the served model id or
   the checkpoint path as an alias), `messages` (non-empty list; roles are passed
   to the Qwen4 chat template; `content` can be a string or a list of
-  `{"type":"text","text":...}` parts), `enable_thinking` (bool, default false;
-  Qwen4 chat template adds the "Reasoning effort is set to off." system line
-  when false).
+  `{"type":"text","text":...}` parts), `enable_thinking` (bool, default from
+  persisted inference defaults, initially false; Qwen4 chat template adds the
+  "Reasoning effort is set to off." system line when false).
 - Completions: `prompt` (string or list of token ids; raw template-less prompt)
   and the same generation fields below. List-of-prompts is not supported.
-- `max_tokens` or `max_completion_tokens` (default server `--max-tokens` = 512,
-  hard cap `--max-tokens-limit` = 16384).
-- `temperature` (default from model `generation_config.json`, here `1.0`;
-  `0` = greedy/deterministic), `top_p` (default `0.95`), `top_k` (extension;
-  default `20`, `0` disables), `min_p` (extension; default `0`),
-  `repetition_penalty` (default `1.0`; applies to prompt + generated tokens),
-  `presence_penalty` and `frequency_penalty` (default `0`; generated tokens),
+- `max_tokens` or `max_completion_tokens` (default from persisted inference
+  defaults, initially 512; hard cap `--max-tokens-limit` = 16384).
+- `temperature` (default from persisted defaults, initially `1.0`;
+  `0` = greedy/deterministic), `top_p` (initial `0.95`), `top_k` (extension;
+  initial `20`, `0` disables), `min_p` (extension; initial `0`),
+  `repetition_penalty` (initial `1.0`; applies to prompt + generated tokens),
+  `presence_penalty` and `frequency_penalty` (initial `0`; generated tokens),
   `seed` (non-negative int for reproducible sampling).
 - `stop` (string or list of up to 16 strings, each ≤256 chars; output is trimmed
   at the earliest stop match and generation stops).
@@ -337,9 +450,14 @@ are queued/serialized on the single model thread; see limitations).
   logit_bias, response_format, n>1, etc.) are not implemented; unknown fields
   are ignored.
 
-Sampling defaults come from the checkpoint's `generation_config.json`:
-temperature `1.0`, top_p `0.95`, top_k `20`. With `temperature: 0`, sampling is
-greedy and ignoring stochastic parameters.
+When a request omits a generation field, the server uses the persisted
+inference default (`settings.json` → `generation`), editable in the WebUI with
+`PATCH /api/settings`. Request-level fields always override those defaults.
+Fresh settings start at temperature `1.0`, top_p `0.95`, top_k `20`, min_p `0`,
+neutral penalties, `enable_thinking=false`, and `max_tokens` 512 (or the
+configured limit if lower), matching the target checkpoint's
+`generation_config.json`. With `temperature: 0`, sampling is greedy and ignores
+stochastic parameters.
 
 ---
 
@@ -347,7 +465,15 @@ greedy and ignoring stochastic parameters.
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/` (or `/ui`) | Built-in Qwen4SteeringLab WebUI. |
+| GET | `/static/*` | WebUI CSS/JS assets. |
 | GET | `/health` | Server/model info and active request count. |
+| GET | `/api/info` | Server name/version/model and API links. |
+| GET | `/api/status` | Detailed runtime status, active/recent requests, endpoints, memory, restart-required fields. |
+| GET | `/api/settings` | Current saved/active settings, restart-required fields, max token limit. |
+| PATCH | `/api/settings` | Validate and persist partial settings updates (`server`, `model`, `model_dirs`, `vectors_dir`, `generation`, `steering`). |
+| GET | `/api/models` | Discover compatible Qwen4 checkpoints under `model_dirs`. |
+| POST | `/api/server/restart` | Validate saved settings and request a clean server shutdown/re-exec. |
 | GET | `/v1/models` | List the served model. |
 | GET | `/v1/models/{id}` | Get the served model object. |
 | POST | `/v1/chat/completions` | OpenAI-style chat completion (stream/non-stream). |
@@ -373,12 +499,28 @@ including `model`, `stats`, `split_half_cosine`, `num_layers`, `hidden_size`,
 everything before atomically updating and bumps `steering_epoch`. Returns 404
 for unknown request and 409 if the request is no longer active.
 
+`PATCH /api/settings` accepts partial updates such as
+`{"generation": {"temperature": 0.4}}`, `{"server": {"host": "127.0.0.1",
+"port": 8123}}`, `{"model": {"path": "/path/to/checkpoint", "id": "alias"}}`,
+`{"model_dirs": ["/path/to/models"]}`, `{"vectors_dir": "/path"}`, or
+`{"steering": {"terms": [{"vector": "joy", "scale": 2.0}], "scope": "all",
+"decode_tokens": 32}}`. The response includes `settings`, `active`, and
+`restart_required` (which lists `server.host`, `server.port`, `model.path`,
+`model.id`, or `vectors_dir` when saved values differ from the running
+process). `POST /api/server/restart` returns `{"restarting": true, "boot_id":
+"...", "target": {"host": ..., "port": ...}}`; the process exits uvicorn, closes
+the model, and re-execs itself with the saved settings. `POST /api/server/restart`
+returns 503 with `restart_unavailable` if the server was created without
+restart control (for example in tests).
+
 Errors use an OpenAI-style JSON body:
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`.
 Responses include `X-Request-Id` (completions non-stream and streaming).
 
 CLI subcommands: `serve`, `extract`, `list`, `show`, `delete`, `requests`.
-Use `python3 -m qwen4_steering_lab <command> --help` for options.
+Use `python3 -m qwen4_steering_lab <command> --help` for options. The extract/
+list/show/delete/requests client subcommands still default to
+`http://127.0.0.1:8000`; pass `--server` if you changed host/port.
 
 ---
 
@@ -395,15 +537,25 @@ Use `python3 -m qwen4_steering_lab <command> --help` for options.
 - **Text-only prototype.** No tools, vision, logprobs, multiple choices,
   JSON-schema enforcement, or reasoning-content separation; `enable_thinking`
   renders the Qwen4 template switch but the response returns only assistant text.
-- **Single model fingerprint.** Vectors are validated against the loaded
-  checkpoint's config hash and shape. They are not portable across models,
-  quantizations, or different hook points.
+- **Single model fingerprint and one loaded model.** Vectors are validated
+  against the loaded checkpoint's config hash and shape. They are not portable
+  across models, quantizations, or different hook points; compatible vectors
+  show a warning in the WebUI and incompatible ones cannot be injected.
+  Switching models is a restart: the WebUI saves the selection and re-execs the
+  process (typical load ~16–30 s). Only one model is loaded at a time.
 - **In-flight timing.** Steering changes apply on the next forward pass. Edits
   sent during prefill are picked up on the first decode forward; edits sent
   after generation ends return 409. Existing KV cache from earlier steered
-  tokens is not undone.
-- **No auth / localhost default.** Keep `--host 127.0.0.1` unless you add your
-  own network protections.
+  tokens is not undone. WebUI live steering auto-apply is debounced; in-flight
+  saves of steering defaults are separate from the live PATCH.
+- **No auth / localhost default.** The WebUI, settings, vector, and restart
+  endpoints have no authentication. Keep `--host 127.0.0.1` unless you add your
+  own network protections; binding `0.0.0.0` exposes the local administration
+  UI and inference API to the network.
+- **Persisted settings are local JSON.** `~/.qwen4steeringlab/settings.json` is
+  validated on startup/update, but there is no file locking against multiple
+  Qwen4SteeringLab processes sharing the same settings/vector directory. Use
+  `--settings-file` and `--vectors-dir` for isolated instances.
 - **oMLX runtime coupling.** Loading uses `/Applications/oMLX.app`'s bundled
   Python and private patches (`omlx.engine.vlm`,
   `_force_qwen4_exp_sanitize_on_load`, etc.). If oMLX moves or updates those
@@ -419,10 +571,26 @@ Pure unit tests (no model needed; run with any Python 3.11+ with NumPy):
 python3 -m unittest discover -s tests -v
 ```
 
+This runs `tests/test_core.py` and `tests/test_settings.py`; `tests/test_api.py`
+contains HTTP-layer tests using FastAPI's TestClient and is skipped
+automatically when FastAPI/httpx are not importable in that Python (the plain
+system Python here lacks them). To run all unit/API tests in oMLX's bundled
+Python environment:
+
+```bash
+PYTHONHOME=/Applications/oMLX.app/Contents/Resources/Python/cpython-3.11 \
+PYTHONPATH=/Applications/oMLX.app/Contents/Resources:/Applications/oMLX.app/Contents/Resources/Python/framework-mlx-base/lib/python3.11/site-packages:$PWD \
+/Applications/oMLX.app/Contents/Resources/Python/cpython-3.11/bin/python3 \
+  -m unittest discover -s tests -v
+```
+
 End-to-end smoke test against the real local Qwen4 checkpoint. It loads ~35 GB,
-takes roughly 1–2 minutes, starts its own temporary server and vector directory,
-tests extraction, steering effect/cancellation, scopes, sampling, stop
-sequences, streaming, and live in-flight PATCHes, then shuts the server down:
+takes roughly 1–2 minutes, starts its own temporary server, temporary vector
+directory, and temporary `settings.json`, tests extraction, steering
+effect/cancellation, scopes, sampling, stop sequences, streaming, live in-flight
+PATCHes, WebUI assets, persisted inference/steering defaults, and finally a real
+server restart on a new port/new model id (reloading the model), then shuts the
+server down:
 
 ```bash
 # Quit oMLX first
@@ -437,15 +605,18 @@ QWEN4_STEERING_MODEL="$HOME/.lmstudio/models/dsif2012/Qwen4-35B-A3B-Uncensored-o
 ```
 Qwen4SteeringLab/
 ├── qwen4_steering_lab/
-│   ├── cli.py        # serve/extract/list/show/delete/requests CLI
+│   ├── cli.py        # serve/extract/list/show/delete/requests CLI + restart re-exec
+│   ├── settings.py   # persistent settings, validation, model discovery
+│   ├── control.py    # server shutdown/restart bridge for WebUI
 │   ├── runtime.py    # oMLX re-exec, Qwen4 loader, all-layer branch hooks
 │   ├── engine.py     # model thread, generation, extraction, request registry
-│   ├── server.py     # FastAPI OpenAI-compatible endpoints + SSE + PATCH
+│   ├── server.py     # FastAPI OpenAI-compatible + WebUI/config endpoints
 │   ├── vectors.py    # mean-difference math + persistent vector store
 │   ├── steering.py   # steering term validation, snapshots, layer deltas
 │   ├── sampling.py   # sampling controls and validation
 │   ├── text.py       # stop-string streaming buffer
-│   └── errors.py     # OpenAI-style error type
+│   ├── errors.py     # OpenAI-style error type
+│   └── webui/        # offline index.html + styles.css + app.js
 ├── examples/         # sample sentence lists + in-flight PATCH demo client
-└── tests/            # unit tests + real-model integration smoke test
+└── tests/            # unit/settings/API tests + real-model integration smoke test
 ```
