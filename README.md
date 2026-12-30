@@ -69,10 +69,10 @@ at `http://127.0.0.1:8000/`.
   **Quit oMLX before starting Qwen4SteeringLab**; do not load both at once.
 - No downloads are performed by this project.
 
-Run commands from the repository root:
+Run commands from the repository root (wherever you cloned it):
 
 ```bash
-cd ~/Developer/Qwen4SteeringLab
+cd Qwen4SteeringLab
 ```
 
 ---
@@ -248,6 +248,54 @@ curl -s http://127.0.0.1:8000/v1/vectors \
     ]
   }' | python3 -m json.tool
 ```
+
+### Reference vector: `pain_qwen4`
+
+The repository ships one ready-made steering vector:
+[`examples/vectors/pain_qwen4.npz`](examples/vectors/pain_qwen4.npz) with its
+manifest [`examples/vectors/pain_qwen4.json`](examples/vectors/pain_qwen4.json).
+It was extracted with the chat template (`format="chat"`, `enable_thinking=true`,
+no system prompt) from the 25 pain sentences in
+[`examples/pain_positive.txt`](examples/pain_positive.txt) versus the 5 neutral
+sentences in [`examples/neutral.txt`](examples/neutral.txt), on the reference
+checkpoint `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`: shape `40 × 2048`, all 40 layers
+valid, split-half cosine mean `0.438` (min `0.205`, max `0.673`).
+
+To use it, copy both files into your vectors directory before starting the
+server (or restart it afterwards — vectors are loaded at startup):
+
+```bash
+mkdir -p ~/.qwen4steeringlab/vectors
+cp examples/vectors/pain_qwen4.npz examples/vectors/pain_qwen4.json \
+  ~/.qwen4steeringlab/vectors/
+python3 -m qwen4_steering_lab serve
+```
+
+Then steer with it like any other vector. Positive scales push toward pain and
+negative scales push away; its split-half stability is moderate, so start with
+small scales and sweep on your own prompts:
+
+```json
+"steering": [{"vector": "pain_qwen4", "scale": 3.9}]
+```
+
+You can also reproduce it from the same sentences on the same checkpoint
+(extraction is deterministic — this produces the identical vector):
+
+```bash
+python3 -m qwen4_steering_lab extract --name pain_qwen4 \
+  --positive-file examples/pain_positive.txt \
+  --negative-file examples/neutral.txt \
+  --format chat --enable-thinking
+```
+
+Like every vector, it is tied to the exact `config.json` SHA-256 of the
+checkpoint it was extracted on; on any other model or quantization the WebUI
+marks it incompatible and the API refuses to inject it.
+
+The example sentence lists and the pain-vector recipe originate from the
+[Saw Test](https://clanker.church) project; if you reuse them, please credit
+"the Saw Test" with a link to https://clanker.church.
 
 ### 3. Run inference with steering
 
@@ -618,5 +666,15 @@ Qwen4SteeringLab/
 │   ├── errors.py     # OpenAI-style error type
 │   └── webui/        # offline index.html + styles.css + app.js
 ├── examples/         # sample sentence lists + in-flight PATCH demo client
+│   └── vectors/      # bundled pain_qwen4 reference vector (.npz + .json)
 └── tests/            # unit/settings/API tests + real-model integration smoke test
 ```
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE). The bundled example sentence lists and the
+`pain_qwen4` recipe originate from the
+[Saw Test](https://clanker.church) project; if you reuse them, please credit
+"the Saw Test" with a link to https://clanker.church.

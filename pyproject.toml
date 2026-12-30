@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,26 @@ name = "Qwen4SteeringLab"
 version = "0.1.0"
 description = "Local OpenAI-compatible Qwen4 inference server with named steering vectors and live steering"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
+keywords = [
+  "qwen4",
+  "mlx",
+  "steering-vectors",
+  "activation-steering",
+  "interpretability",
+  "openai-api",
+]
+classifiers = [
+  "Intended Audience :: Science/Research",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 dependencies = []
 
 [project.scripts]
