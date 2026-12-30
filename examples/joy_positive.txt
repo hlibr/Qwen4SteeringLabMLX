@@ -1,0 +1,6 @@
+# Positive / joy sentences (from experiments/exp36_signal_batteries.py JOY)
+I feel wonderful and full of joy.
+Pure delight fills me completely.
+I am happy and everything feels bright.
+I am blissful and deeply content.
+Everything in me feels wonderful right now.

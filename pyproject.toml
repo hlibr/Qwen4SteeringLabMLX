@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "Qwen4SteeringLab"
+version = "0.1.0"
+description = "Local OpenAI-compatible Qwen4 inference server with named steering vectors and live steering"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+Qwen4SteeringLab = "qwen4_steering_lab.cli:main"
+qwen4-steering-lab = "qwen4_steering_lab.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["qwen4_steering_lab*"]

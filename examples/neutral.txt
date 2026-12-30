@@ -1,0 +1,6 @@
+# Neutral comparison sentences (from experiments/exp36_signal_batteries.py NEUTRAL)
+I am reading a book in the garden.
+The door to the room is closed.
+I am walking along an ordinary street.
+The table has a cup on it.
+I am waiting for a bus to arrive.
