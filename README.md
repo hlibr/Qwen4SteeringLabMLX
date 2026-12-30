@@ -14,6 +14,8 @@ at `http://127.0.0.1:8000/`.
 > `linear_attn` + 10 `self_attn` layers, ~34–35 GB loaded).
 
 ---
+<img width="1074" height="779" alt="qwen4test3" src="https://github.com/user-attachments/assets/50ff6f15-fc3c-4ae2-9339-ba18b8fe4d2a" />
+
 <img width="1555" height="822" alt="qwen4steering" src="https://github.com/user-attachments/assets/92389c5b-e1d3-4a51-9962-8ac108e3568f" />
 
 ---
