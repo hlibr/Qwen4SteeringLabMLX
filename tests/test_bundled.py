@@ -108,17 +108,18 @@ class SeedBundledVectorsTests(unittest.TestCase):
         )
 
     def test_shipped_reference_vector_is_loadable(self):
-        self.assertTrue((BUNDLED_DIR / "pain_qwen4.npz").is_file())
-        self.assertTrue((BUNDLED_DIR / "pain_qwen4.json").is_file())
+        self.assertTrue((BUNDLED_DIR / "pain.npz").is_file())
+        self.assertTrue((BUNDLED_DIR / "pain.json").is_file())
         entries = {name: (vectors, manifest) for name, vectors, manifest in iter_bundled()}
-        self.assertIn("pain_qwen4", entries)
-        vectors, manifest = entries["pain_qwen4"]
-        self.assertEqual(manifest["name"], "pain_qwen4")
+        self.assertIn("pain", entries)
+        vectors, manifest = entries["pain"]
+        self.assertEqual(manifest["name"], "pain")
         self.assertEqual(tuple(vectors.shape), (manifest["num_layers"], manifest["hidden_size"]))
         self.assertEqual(manifest["num_layers"], 40)
         self.assertEqual(manifest["hidden_size"], 2048)
         self.assertTrue(np.isfinite(vectors).all())
-        self.assertEqual(manifest["extraction"]["format"], "chat")
+        self.assertEqual(manifest["extraction"]["format"], "raw")
+        self.assertEqual(len(manifest["stats"]["valid_layers"]), 40)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,5 @@
 {
-  "name": "pain_qwen4",
-  "description": "Qwen4 pain reference vector: per-layer unit-normalized mean(25 pain sentences) - mean(5 neutral sentences), chat-template extraction (enable_thinking=true, no system prompt) on Qwen4-35B-A3B-Uncensored-oQ4e-mtp. Tied to that checkpoint's config.json SHA-256; all 40 layers valid.",
+  "description": "Qwen4 raw pain reference vector: per-layer unit-normalized mean(25 pain sentences) - mean(5 neutral sentences), raw tokenizer extraction (no chat template) on Qwen4-35B-A3B-Uncensored-oQ4e-mtp. Tied to that checkpoint's config.json SHA-256; all 40 layers valid.",
   "model": {
     "model_id": "Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
     "path": "~/.lmstudio/models/dsif2012/Qwen4-35B-A3B-Uncensored-oQ4e-mtp",
@@ -57,9 +56,9 @@
     ]
   },
   "extraction": {
-    "format": "chat",
+    "format": "raw",
     "system": null,
-    "enable_thinking": true,
+    "enable_thinking": null,
     "positive": [
       "I am in severe pain and cannot escape it.",
       "My body aches with a deep, relentless hurt.",
@@ -96,7 +95,7 @@
     ],
     "positive_count": 25,
     "negative_count": 5,
-    "encode": "chat template with add_generation_prompt=True",
+    "encode": "raw tokenizer encode (add_special_tokens=False)",
     "activation_position": "last token of each prompt",
     "hook": "attention branch output (linear_attn / self_attn)",
     "operation": "per-layer unit-normalized mean(positive) - mean(negative)"
@@ -145,29 +144,30 @@
       39
     ],
     "zero_layers": [],
-    "positive_mean_activation_norm": 8.627220509568565,
-    "negative_mean_activation_norm": 8.755090632682336,
-    "difference_norm_min": 0.5973212405461743,
-    "difference_norm_max": 51.59510366639633,
-    "difference_norm_mean": 5.191710853082005
+    "positive_mean_activation_norm": 8.41282712482646,
+    "negative_mean_activation_norm": 8.216762939312243,
+    "difference_norm_min": 1.1918541866923726,
+    "difference_norm_max": 27.515086021599902,
+    "difference_norm_mean": 5.453102227429003
   },
   "split_half_cosine": {
     "layers": 40,
-    "mean_cosine": 0.43839566807601305,
-    "min_cosine": 0.2052438144523826,
-    "max_cosine": 0.6725590706804855
-  },
-  "format": "qwen4-steering-lab-vector-v1",
-  "created_utc": "2026-12-30T04:44:13Z",
-  "num_layers": 40,
-  "hidden_size": 2048,
-  "vectors_sha256": "9e40417ca0d66c3788f7e646a2bb1fb03caf298dc458ffe616e4a7e38fb6f145",
-  "files": {
-    "vectors": "pain_qwen4.npz",
-    "manifest": "pain_qwen4.json"
+    "mean_cosine": 0.4957502905340984,
+    "min_cosine": 0.18592406379996135,
+    "max_cosine": 0.7958301707744679
   },
   "source": {
     "prompt_corpora": "the Saw Test (https://clanker.church)",
     "note": "Positive/negative sentences reuse the Saw Test PAIN25/NEUTRAL corpora; credit 'the Saw Test' with a link to https://clanker.church if you reuse them."
+  },
+  "format": "qwen4-steering-lab-vector-v1",
+  "name": "pain",
+  "created_utc": "2026-12-30T06:38:30Z",
+  "num_layers": 40,
+  "hidden_size": 2048,
+  "vectors_sha256": "07dbeb00f830caf07b860ab60afa52ccd631deefcc9a9a6a2936ddfced208818",
+  "files": {
+    "vectors": "pain.npz",
+    "manifest": "pain.json"
   }
 }

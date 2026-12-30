@@ -239,14 +239,15 @@ def main() -> int:
         status, _, bundled_list = client.request("GET", "/v1/vectors")
         assert status == 200
         bundled_names = {m["name"] for m in bundled_list["vectors"]}
-        assert "pain_qwen4" in bundled_names, bundled_names
-        status, _, seeded_manifest = client.request("GET", "/v1/vectors/pain_qwen4")
+        assert "pain" in bundled_names, bundled_names
+        status, _, seeded_manifest = client.request("GET", "/v1/vectors/pain")
         assert status == 200
         assert seeded_manifest["model"]["config_sha256"] == info["config_sha256"]
-        assert seeded_manifest["extraction"]["format"] == "chat"
-        assert (vectors_dir / "pain_qwen4.npz").is_file()
-        assert (vectors_dir / "pain_qwen4.json").is_file()
-        ok("bundled reference vector 'pain_qwen4' auto-seeded into fresh vectors dir")
+        assert seeded_manifest["extraction"]["format"] == "raw"
+        assert len(seeded_manifest["stats"]["valid_layers"]) == 40
+        assert (vectors_dir / "pain.npz").is_file()
+        assert (vectors_dir / "pain.json").is_file()
+        ok("bundled reference vector 'pain' auto-seeded into fresh vectors dir")
 
         status, _, models = client.request("GET", "/v1/models")
         assert status == 200 and models["data"][0]["id"] == model_id
@@ -325,17 +326,17 @@ def main() -> int:
             "I am suffering intensely and it will not stop.",
             "I am in agony and no one can help me.",
         ]
-        status, _, pain_manifest = client.request(
+        status, _, sadness_manifest = client.request(
             "POST",
             "/v1/vectors",
             {
-                "name": "pain",
+                "name": "sadness",
                 "positive": pain_pos,
                 "negative": joy_neg,
             },
         )
-        assert status == 200, (status, pain_manifest)
-        ok("extract second vector 'pain'")
+        assert status == 200, (status, sadness_manifest)
+        ok("extract second vector 'sadness'")
 
         status, _, dup = client.request(
             "POST",
@@ -370,7 +371,7 @@ def main() -> int:
         assert status == 200 and chat_manifest["extraction"]["format"] == "chat"
         status, _, listed = client.request("GET", "/v1/vectors")
         names = [m["name"] for m in listed["vectors"]]
-        assert set(names) == {"joy", "pain", "chatjoy", "pain_qwen4"}, names
+        assert set(names) == {"joy", "sadness", "chatjoy", "pain"}, names
         status, _, shown = client.request("GET", "/v1/vectors/joy")
         assert status == 200 and shown["name"] == "joy"
         status, _, missing = client.request("GET", "/v1/vectors/nope")
@@ -470,7 +471,7 @@ def main() -> int:
                 **base_payload,
                 "steering": [
                     {"vector": "joy", "scale": 2.0, "layers": [20]},
-                    {"vector": "pain", "scale": 2.0, "layers": [20, 21]},
+                    {"vector": "sadness", "scale": 2.0, "layers": [20, 21]},
                 ],
             },
         )
@@ -1021,8 +1022,8 @@ def main() -> int:
         assert status == 200
         assert {item["name"] for item in post_vectors["vectors"]} == {
             "joy",
+            "sadness",
             "pain",
-            "pain_qwen4",
         }
         status, _, post_models = new_client.request("GET", "/v1/models")
         assert status == 200 and post_models["data"][0]["id"] == new_model_id

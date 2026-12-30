@@ -36,11 +36,13 @@ at `http://127.0.0.1:8000/`.
   top-k, min-p, repetition/presence/frequency penalties, seed), stop sequences,
   max tokens, usage reporting, `enable_thinking`. Requests that omit a
   generation field use the persisted inference defaults.
-- **Bundled reference vector**: `pain_qwen4` ships with the package
-  (`qwen4_steering_lab/bundled/`). When the server starts with a freshly
-  created vectors directory and the loaded checkpoint matches, it is copied
-  into your library automatically — a new install starts with one working,
-  injectable vector instead of an empty library.
+- **Bundled reference vector**: `pain` ships with the package
+  (`qwen4_steering_lab/bundled/`) — a raw-format direction extracted from the
+  25 pain vs 5 neutral example sentences on the reference checkpoint (all 40
+  layers). When the server starts with a freshly created vectors directory and
+  the loaded checkpoint matches, it is copied into your library automatically —
+  a new install starts with one working, injectable vector instead of an empty
+  library.
 - **Create your own vectors from sentences**: POST positive and negative
   sentences (or use the WebUI); the server captures the last-token
   attention-branch activation at every layer, computes the per-layer mean
@@ -221,9 +223,10 @@ python3 -m qwen4_steering_lab extract \
   --positive-file examples/joy_positive.txt \
   --negative-file examples/neutral.txt
 
-# Pain vector from 25 pain sentences vs the same neutral prompts
+# Another pain vector from 25 pain sentences vs the same neutral prompts
+# (the bundled 'pain' vector is auto-seeded, so extract it under a new name)
 python3 -m qwen4_steering_lab extract \
-  --name pain \
+  --name pain_custom \
   --positive-file examples/pain_positive.txt \
   --negative-file examples/neutral.txt
 
@@ -260,24 +263,24 @@ curl -s http://127.0.0.1:8000/v1/vectors \
   }' | python3 -m json.tool
 ```
 
-### Reference vector: `pain_qwen4`
+### Reference vector: `pain`
 
 The package ships one ready-made steering vector:
-[`qwen4_steering_lab/bundled/pain_qwen4.npz`](qwen4_steering_lab/bundled/pain_qwen4.npz)
+[`qwen4_steering_lab/bundled/pain.npz`](qwen4_steering_lab/bundled/pain.npz)
 with its manifest
-[`qwen4_steering_lab/bundled/pain_qwen4.json`](qwen4_steering_lab/bundled/pain_qwen4.json).
-It was extracted with the chat template (`format="chat"`, `enable_thinking=true`,
-no system prompt) from the 25 pain sentences in
+[`qwen4_steering_lab/bundled/pain.json`](qwen4_steering_lab/bundled/pain.json).
+It was extracted with raw tokenization (no chat template, the default
+`format="raw"`) from the 25 pain sentences in
 [`examples/pain_positive.txt`](examples/pain_positive.txt) versus the 5 neutral
 sentences in [`examples/neutral.txt`](examples/neutral.txt), on the reference
 checkpoint `Qwen4-35B-A3B-Uncensored-oQ4e-mtp`: shape `40 × 2048`, all 40 layers
-valid, split-half cosine mean `0.438` (min `0.205`, max `0.673`).
+valid, split-half cosine mean `0.496` (min `0.186`, max `0.796`).
 
 **A new user gets it automatically.** When `serve` starts and the configured
 vectors directory does not exist yet, every bundled vector that is compatible
 with the loaded checkpoint (same `config.json` SHA-256 and shape) is copied
 into the library. On the reference checkpoint that means the first launch
-starts with `pain_qwen4` already listed in the WebUI. Nothing is ever
+starts with `pain` already listed in the WebUI. Nothing is ever
 overwritten, and a deleted vector is not re-seeded on restart.
 
 If you started on a different checkpoint first, deleted the vector, or want it
@@ -287,8 +290,8 @@ inside an installed package — print
 
 ```bash
 mkdir -p ~/.qwen4steeringlab/vectors
-cp qwen4_steering_lab/bundled/pain_qwen4.npz \
-   qwen4_steering_lab/bundled/pain_qwen4.json \
+cp qwen4_steering_lab/bundled/pain.npz \
+   qwen4_steering_lab/bundled/pain.json \
    ~/.qwen4steeringlab/vectors/
 python3 -m qwen4_steering_lab serve
 ```
@@ -298,17 +301,18 @@ negative scales push away; its split-half stability is moderate, so start with
 small scales and sweep on your own prompts:
 
 ```json
-"steering": [{"vector": "pain_qwen4", "scale": 3.9}]
+"steering": [{"vector": "pain", "scale": 2.5}]
 ```
 
 You can also reproduce it from the same sentences on the same checkpoint
-(extraction is deterministic — this produces the identical vector):
+(extraction is deterministic — this produces the identical vector; raw is the
+default format, add `--format chat --enable-thinking` for a chat-template
+extraction instead):
 
 ```bash
-python3 -m qwen4_steering_lab extract --name pain_qwen4 \
+python3 -m qwen4_steering_lab extract --name pain \
   --positive-file examples/pain_positive.txt \
-  --negative-file examples/neutral.txt \
-  --format chat --enable-thinking
+  --negative-file examples/neutral.txt
 ```
 
 Like every vector, it is tied to the exact `config.json` SHA-256 of the
@@ -702,7 +706,7 @@ Qwen4SteeringLabMLX/
 │   ├── text.py       # stop-string streaming buffer
 │   ├── errors.py     # OpenAI-style error type
 │   ├── bundled.py    # bundled reference vectors + first-launch seeding
-│   ├── bundled/      # pain_qwen4 reference vector (.npz + .json)
+│   ├── bundled/      # pain reference vector (.npz + .json)
 │   └── webui/        # offline index.html + styles.css + app.js
 ├── examples/         # sample sentence lists + in-flight PATCH demo client
 └── tests/            # unit/settings/API tests + real-model integration smoke test
@@ -713,6 +717,6 @@ Qwen4SteeringLabMLX/
 ## License
 
 MIT — see [LICENSE](LICENSE). The bundled example sentence lists and the
-`pain_qwen4` recipe originate from the
+`pain` recipe originate from the
 [Saw Test](https://clanker.church) project; if you reuse them, please credit
 "the Saw Test" with a link to https://clanker.church.
