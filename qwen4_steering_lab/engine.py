@@ -23,7 +23,11 @@ from .steering import (
     compute_layer_deltas,
     steering_applies,
 )
-from .text import StopTextBuffer, ThinkingChannelRouter
+from .text import (
+    StopTextBuffer,
+    ThinkingChannelRouter,
+    strip_trailing_replacement,
+)
 from .vectors import (
     VectorStore,
     direction_from_activations,
@@ -582,7 +586,7 @@ class Engine:
                 if emit is not None:
                     emit({"type": "delta", "text": chunk, "channel": channel})
 
-        def visible_text() -> str:
+        def raw_text() -> str:
             if not spec.split_thinking:
                 return backend.decode(generated_ids)
             return "".join(
@@ -591,6 +595,13 @@ class Engine:
                     backend, generated_ids, prompt_in_think=prompt_in_think
                 )
             )
+
+        def visible_text() -> str:
+            # Hold back trailing U+FFFD: a multi-byte character (emoji, rare
+            # CJK, ...) split across tokens decodes to replacement characters
+            # until its last byte-token arrives. raw_text() at flush time
+            # still emits whatever is left when generation ends.
+            return strip_trailing_replacement(raw_text())
 
         def deltas_for(snapshot: Any) -> dict[int, Any]:
             nonlocal cached_epoch, cached_mx_deltas
@@ -655,7 +666,7 @@ class Engine:
                         break
 
                     if len(generated_ids) >= spec.max_tokens:
-                        emit_piece(stop_buffer.flush(last_full_text))
+                        emit_piece(stop_buffer.flush(raw_text()))
                         finish_reason = "length"
                         break
 
@@ -672,7 +683,7 @@ class Engine:
                     decode_step += 1
 
                 # Release held-back stop-string suffix on EOS/cancel/length paths.
-                emit_piece(stop_buffer.flush(last_full_text))
+                emit_piece(stop_buffer.flush(raw_text()))
 
             result = {
                 "request_id": state.request_id,

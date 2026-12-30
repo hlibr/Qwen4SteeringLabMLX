@@ -927,17 +927,8 @@ select {
   word-break: break-word;
 }
 
-.output-reasoning {
-  min-height: 0;
-  max-height: 260px;
-  padding-bottom: 0;
+.reasoning-text {
   font-style: italic;
-  color: #93a9be;
-  border-bottom: 1px dashed var(--border);
-}
-
-.output-reasoning:empty {
-  display: none;
 }
 
 .output.is-placeholder {

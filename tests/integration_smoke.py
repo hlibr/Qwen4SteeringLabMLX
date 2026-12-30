@@ -635,6 +635,26 @@ def main() -> int:
         assert status == 200
         assert "reasoning_content" not in chat_plain["choices"][0]["message"]
         ok("enable_thinking splits reasoning_content from the reply")
+
+        # Multi-byte characters split across tokens must not leak U+FFFD:
+        # the emoji completes before its text is emitted.
+        emoji_prompt = "Say exactly: hi \U0001F31F there"
+        status, _, emoji_chat = client.request(
+            "POST",
+            "/v1/chat/completions",
+            {
+                "model": model_id,
+                "messages": [{"role": "user", "content": emoji_prompt}],
+                "temperature": 0,
+                "max_tokens": 24,
+                "enable_thinking": False,
+            },
+        )
+        assert status == 200, (status, emoji_chat)
+        emoji_content = emoji_chat["choices"][0]["message"]["content"]
+        assert "\ufffd" not in emoji_content, repr(emoji_content)
+        assert "\U0001F31F" in emoji_content, repr(emoji_content)
+        ok(f"multi-byte emoji streamed intact: {emoji_content!r}")
         status, _, chat_err = client.request(
             "POST",
             "/v1/chat/completions",

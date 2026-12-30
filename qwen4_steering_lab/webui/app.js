@@ -41,6 +41,10 @@
       running: false,
       controller: null,
       requestId: null,
+      follow: true,
+      reasonEl: null,
+      replyEl: null,
+      stopSuffix: false,
     },
     createVectorBusy: false,
     statusInFlight: false,
@@ -1838,24 +1842,38 @@
     const out = $("playground-output");
     out.textContent = "";
     out.classList.remove("is-placeholder", "is-error");
-    const reasoning = $("playground-reasoning");
-    reasoning.textContent = "";
-    reasoning.hidden = true;
+    state.playground.reasonEl = null;
+    state.playground.replyEl = null;
+    state.playground.stopSuffix = false;
     $("playground-finish").textContent = "";
     $("playground-usage").textContent = "";
     $("playground-request-meta").textContent = "";
   }
 
+  // Reasoning and reply share the single output box: the reasoning is an
+  // italic <span>, then a blank line, then the reply span.
   function appendPlaygroundText(channel, piece) {
     if (!piece) return null;
-    if (channel === "reasoning") {
-      const reasoning = $("playground-reasoning");
-      reasoning.hidden = false;
-      reasoning.textContent += piece;
-      return reasoning;
-    }
     const out = $("playground-output");
-    out.textContent += piece;
+    if (channel === "reasoning") {
+      if (!state.playground.reasonEl) {
+        const span = document.createElement("span");
+        span.className = "reasoning-text";
+        out.appendChild(span);
+        state.playground.reasonEl = span;
+      }
+      state.playground.reasonEl.textContent += piece;
+      return out;
+    }
+    if (!state.playground.replyEl) {
+      if (state.playground.reasonEl) {
+        out.appendChild(document.createTextNode("\n\n"));
+      }
+      const span = document.createElement("span");
+      out.appendChild(span);
+      state.playground.replyEl = span;
+    }
+    state.playground.replyEl.textContent += piece;
     return out;
   }
 
@@ -1962,6 +1980,7 @@
     $("playground-finish").textContent = stream ? "streaming…" : "generating…";
 
     state.playground.running = true;
+    state.playground.follow = true;
     const controller = new AbortController();
     state.playground.controller = controller;
     state.playground.requestId = null;
@@ -2041,10 +2060,11 @@
           } else {
             text += piece;
           }
-          if (target) {
-            const atBottom =
-              target.scrollHeight - target.scrollTop - target.clientHeight < 60;
-            if (atBottom) target.scrollTop = target.scrollHeight;
+          // Only keep the view pinned to the bottom while the user is
+          // following the stream; scrolling up detaches until they
+          // scroll back to the bottom (see the scroll listeners in init).
+          if (target && state.playground.follow) {
+            target.scrollTop = target.scrollHeight;
           }
         });
 
@@ -2068,17 +2088,13 @@
         const message = mode === "chat" ? choice && choice.message : null;
         const reasoning = message && message.reasoning_content;
         const text = mode === "chat" ? message && message.content : choice && choice.text;
-        if (reasoning) {
-          appendPlaygroundText("reasoning", reasoning);
-        }
-        if (text) {
-          $("playground-output").textContent = text;
-          $("playground-output").classList.remove("is-placeholder", "is-error");
-        } else if (!reasoning) {
+        const out = $("playground-output");
+        out.textContent = "";
+        out.classList.remove("is-placeholder", "is-error");
+        appendPlaygroundText("reasoning", reasoning || "");
+        appendPlaygroundText("content", text || "");
+        if (!reasoning && !text) {
           setPlaygroundOutputPlaceholder("(empty response)");
-        } else {
-          $("playground-output").textContent = "";
-          $("playground-output").classList.remove("is-placeholder", "is-error");
         }
         const finishReason = choice && choice.finish_reason;
         $("playground-finish").textContent = finishReason
@@ -2094,9 +2110,9 @@
       if (err && err.name === "AbortError") {
         if (!out.textContent || out.classList.contains("is-placeholder")) {
           setPlaygroundOutputPlaceholder("[Request stopped]");
-        } else {
-          const suffix = "\n\n[stopped by user]";
-          if (!out.textContent.endsWith(suffix)) out.textContent += suffix;
+        } else if (!state.playground.stopSuffix) {
+          state.playground.stopSuffix = true;
+          out.appendChild(document.createTextNode("\n\n[stopped by user]"));
         }
         $("playground-finish").textContent = "stopped by user";
       } else {
@@ -2597,6 +2613,13 @@
       setPlaygroundMode(button.dataset.mode);
     });
     $("send-button").addEventListener("click", sendPlaygroundRequest);
+    $("playground-output").addEventListener("scroll", () => {
+      const el = $("playground-output");
+      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 8;
+      // Programmatic pinning lands at the bottom (follow stays true);
+      // a user scroll upward detaches auto-scroll until they return.
+      state.playground.follow = atBottom;
+    });
     $("stop-button").addEventListener("click", () => {
       if (state.playground.controller) {
         state.playground.controller.abort();

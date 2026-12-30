@@ -15,7 +15,11 @@ from qwen4_steering_lab.steering import (
     compute_layer_deltas,
     steering_applies,
 )
-from qwen4_steering_lab.text import StopTextBuffer, ThinkingChannelRouter
+from qwen4_steering_lab.text import (
+    StopTextBuffer,
+    ThinkingChannelRouter,
+    strip_trailing_replacement,
+)
 from qwen4_steering_lab.vectors import (
     VectorStore,
     direction_from_activations,
@@ -526,3 +530,19 @@ class ThinkingChannelRouterTests(unittest.TestCase):
             [("reasoning", "Okay")],
         )
         self.assertEqual(router.reasoning, "Okay")
+
+
+class StripTrailingReplacementTests(unittest.TestCase):
+    def test_strips_only_trailing_replacement_chars(self):
+        self.assertEqual(strip_trailing_replacement("hi �"), "hi ")
+        self.assertEqual(strip_trailing_replacement("hi ���"), "hi ")
+        self.assertEqual(strip_trailing_replacement("hi �"), "hi ")
+
+    def test_keeps_interior_replacement_chars(self):
+        self.assertEqual(strip_trailing_replacement("a�b"), "a�b")
+        self.assertEqual(strip_trailing_replacement("a��b�"), "a��b")
+
+    def test_empty_and_clean_text_pass_through(self):
+        self.assertEqual(strip_trailing_replacement(""), "")
+        self.assertEqual(strip_trailing_replacement("plain text"), "plain text")
+        self.assertEqual(strip_trailing_replacement("�"), "")

@@ -6,6 +6,22 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
+REPLACEMENT_CHAR = "�"
+
+
+def strip_trailing_replacement(text: str) -> str:
+    """Drop trailing U+FFFD characters that stand in for incomplete text.
+
+    Byte-level tokenizers decode a multi-byte character that is split across
+    several tokens (emoji, rare CJK, ...) as one or more U+FFFD replacement
+    characters until its last byte arrives. Feeding the stop buffer only the
+    text without that incomplete tail means such characters are emitted whole
+    in one piece once they complete, instead of leaking a stray ``\ufffd``
+    into the stream. Interior replacement characters are left untouched, and
+    the text is a prefix of the raw decode, so positions stay consistent.
+    """
+    return text.rstrip(REPLACEMENT_CHAR)
+
 
 class StopTextBuffer:
     """Emit decoded text while holding back a possible partial stop match.
